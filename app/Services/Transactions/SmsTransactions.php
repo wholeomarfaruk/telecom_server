@@ -48,6 +48,7 @@ class SmsTransactions
         'no_rule' => 'No rule matched',
         'spoof' => 'Fake sender — blocked',
         'suspicious' => 'Doesn\'t add up — not confirmed',
+        'own_transfer' => 'From our own SIM',
     ];
 
     /** Outcomes / flags staff must look at. */
@@ -128,9 +129,12 @@ class SmsTransactions
             $parsed['balance_before'] = $before;
         }
 
+        // Money from one of our own SIMs (balance moved between our accounts): not a cash out.
+        $from = $rule?->does === SmsRule::MONEY_IN && $parsed ? $this->ownAccount($parsed['number'] ?? null, $ruleWallet, $account) : null;
+
         // Money in: the balance must add up and the SMS centre be a usual one
         // (a confirm is checked in confirm(), once we know it pays a request).
-        if ($rule?->does === SmsRule::MONEY_IN && $parsed && $account) {
+        if ($rule?->does === SmsRule::MONEY_IN && $parsed && $account && ! $from) {
             // Staff already added it by hand (and our balance with it): the SMS balance is the one we have.
             $handMade = $this->transactions->manualMatch($account, $ruleWallet->id, $parsed);
             // (only a commission may still come on top: the amount itself is in already)
@@ -141,7 +145,9 @@ class SmsTransactions
             $this->flagReason = $problem ?? $this->guard->smscProblem($account, $sms->smsc);
         }
 
-        $outcome = $this->decide($sms, $parsed, $rule, $ruleWallet, $wallets, $account);
+        $outcome = $from
+            ? $this->ownTransfer($sms, $parsed, $from, $account)
+            : $this->decide($sms, $parsed, $rule, $ruleWallet, $wallets, $account);
 
         // Seen before (same TrxID): nothing new — not its balance either, it is old.
         if ($outcome === 'duplicate') {
@@ -250,6 +256,79 @@ class SmsTransactions
         } catch (TransactionException) {
             return 'no_match';   // it moved on meanwhile
         }
+    }
+
+    /**
+     * Money from one of our own SIMs: staff moved balance between our accounts
+     * (send money from SIM A to SIM B). No cash out: nobody is paid for it.
+     * When our own send money for it is found (TrxID, else amount + both
+     * numbers) the SMS is proven and its balance is the real one; without it,
+     * a balance that doesn't add up is still not trusted.
+     */
+    protected function ownTransfer(PhoneSms $sms, array $parsed, AgentSimService $from, ?AgentSimService $to): string
+    {
+        $seen = PhoneSms::where('outcome', 'own_transfer')->whereKeyNot($sms->id)
+            ->where('agent_device_id', $sms->agent_device_id)->where('body', $sms->body)->exists();
+        if ($seen) {
+            return 'duplicate';
+        }
+
+        $sent = $this->ownSend($parsed, $from, $to);
+        $this->flagReason = $sent || ! $to ? null
+            : $this->guard->balanceProblem($parsed['balance_before'] ?? null, $parsed['balance'], (float) $parsed['amount'], '+');
+        if ($sent) {
+            $this->transactions->noteReceivedOnOwnSim($sent, $to, $parsed);
+        }
+
+        return 'own_transfer';
+    }
+
+    /** Our account of this wallet that has this number (not the one it came in on). */
+    protected function ownAccount(?string $number, ?Service $wallet, ?AgentSimService $to): ?AgentSimService
+    {
+        $tail = self::tail($number);
+        if (! $tail || ! $wallet) {
+            return null;
+        }
+
+        return AgentSimService::with('sim')->where('service_id', $wallet->id)
+            ->when($to, fn ($q) => $q->whereKeyNot($to->id))
+            ->get()
+            ->first(fn (AgentSimService $a) => self::tail($a->account_number) === $tail || self::tail($a->sim?->msisdn) === $tail);
+    }
+
+    /** The send money from our account [from] that this SMS is the other end of. */
+    protected function ownSend(array $parsed, AgentSimService $from, ?AgentSimService $to): ?Transaction
+    {
+        $sent = Transaction::query()
+            ->where('kind', Transaction::KIND_REQUEST)
+            ->where('agent_sim_service_id', $from->id)
+            ->whereNotIn('status', [Transaction::FAILED, Transaction::CANCELLED])
+            ->where('amount', $parsed['amount'])
+            ->where('created_at', '>=', now()->subHours(6))
+            ->orderByDesc('id')
+            ->get();
+
+        $trx = $parsed['trx_id'] ?? null;
+        if ($trx && ($byTrx = $sent->first(fn (Transaction $t) => $t->trx_id !== null && strcasecmp($t->trx_id, $trx) === 0))) {
+            return $byTrx;
+        }
+        $tail = self::tail($to?->account_number ?? $to?->sim?->msisdn);
+        if (! $tail) {
+            return null;
+        }
+        // A different TrxID on our row means it is another payment.
+        $same = $sent->filter(fn (Transaction $t) => ($t->trx_id === null || ! $trx) && self::tail($t->customer_number) === $tail);
+
+        return $same->count() === 1 ? $same->first() : null;   // two alike: don't guess
+    }
+
+    /** Last 10 digits of a mobile number ("+8801812…" = "01812…"), or null. */
+    protected static function tail(?string $number): ?string
+    {
+        $digits = preg_replace('/\D+/', '', (string) $number);
+
+        return strlen($digits) >= 10 ? substr($digits, -10) : null;
     }
 
     /**

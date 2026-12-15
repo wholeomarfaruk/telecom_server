@@ -681,6 +681,17 @@ class TransactionService
         });
     }
 
+    /** Our own send money arrived on another of our SIMs (its "received" SMS): noted on the request. */
+    public function noteReceivedOnOwnSim(Transaction $tx, ?\App\Models\AgentSimService $to, array $parsed): void
+    {
+        if ($tx->trx_id === null && ! empty($parsed['trx_id'])) {
+            $tx->update(['trx_id' => $parsed['trx_id']]);
+        }
+        $this->event($tx, $tx->status, $tx->status, null, 'Received on our own SIM'
+            . ($to ? ' ' . static::accountLabel($to->loadMissing('sim.agentDevice')) : '')
+            . (! empty($parsed['trx_id']) ? " · TrxID {$parsed['trx_id']}" : ''));
+    }
+
     // ── Staff actions (all need the action PIN) ─────────────────────────
 
     /** Optionally records who the customer was (Master profile). */
