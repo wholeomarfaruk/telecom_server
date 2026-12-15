@@ -7,6 +7,7 @@ use App\Models\AgentDevice;
 use App\Models\AgentSim;
 use App\Models\AgentSimService;
 use App\Services\Agents\AgentRegistrationService;
+use App\Services\Agents\PhoneConnections;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -268,18 +269,26 @@ class AgentController extends Controller
     }
 
     /**
-     * Where an approved phone connects its WebSocket (Reverb, Pusher protocol).
-     * Without AGENT_SOCKET_URL: the host the phone reached the API on, REVERB_PORT.
+     * Where an approved phone connects its WebSocket (Pusher protocol).
+     * Pusher Channels (BROADCAST_CONNECTION=pusher): wss://ws-{cluster}.pusher.com.
+     * Reverb without AGENT_SOCKET_URL: the host the phone reached the API on, REVERB_PORT.
      */
     protected function socketInfo(AgentDevice $agent): array
     {
-        $reverb = config('broadcasting.connections.reverb');
-        $key = (string) ($reverb['key'] ?? '');
-        $base = config('agents.socket_url') ?: sprintf('%s://%s:%s',
-            ($reverb['options']['scheme'] ?? 'http') === 'https' ? 'wss' : 'ws',
-            request()->getHost(),
-            $reverb['options']['port'] ?? 8080,
-        );
+        $driver = PhoneConnections::driver() ?? 'reverb';
+        $conn = config("broadcasting.connections.{$driver}");
+        $key = (string) ($conn['key'] ?? '');
+
+        if (config("broadcasting.connections.{$driver}.driver") === 'pusher') {
+            $base = config('agents.socket_url')
+                ?: 'wss://ws-' . ($conn['options']['cluster'] ?? 'mt1') . '.pusher.com';
+        } else {
+            $base = config('agents.socket_url') ?: sprintf('%s://%s:%s',
+                ($conn['options']['scheme'] ?? 'http') === 'https' ? 'wss' : 'ws',
+                request()->getHost(),
+                $conn['options']['port'] ?? 8080,
+            );
+        }
 
         return [
             'url' => rtrim((string) $base, '/') . '/app/' . $key . '?protocol=7&client=kotlin&version=1.0',

@@ -40,3 +40,8 @@ Route::prefix('phone')->middleware(['auth:sanctum', 'app.device'])->group(functi
         Route::get('/config', [AgentController::class, 'config']);
     });
 });
+
+// Pusher Channels webhooks (BROADCAST_CONNECTION=pusher): the phone's socket
+// events and disconnects. Signed with the Pusher secret, no token.
+Route::post('/pusher/webhook', \App\Http\Controllers\Api\PusherWebhookController::class)
+    ->name('pusher.webhook');

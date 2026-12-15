@@ -40,7 +40,8 @@ return [
     // WebSocket address given to approved phones (GET /phone/status → socket).
     // Blank: the host the phone used for the API, on REVERB_PORT (ws:// or wss://
     // by REVERB_SCHEME) — fine on a local network. Behind nginx set e.g.
-    // AGENT_SOCKET_URL=wss://example.com (no path).
+    // AGENT_SOCKET_URL=wss://example.com (no path). With BROADCAST_CONNECTION=pusher
+    // leave it blank: wss://ws-{PUSHER_APP_CLUSTER}.pusher.com is used.
     'socket_url' => env('AGENT_SOCKET_URL'),
 
     // QR pairing (Admin → Phones → Pair phone): the QR holds this server's

@@ -429,6 +429,61 @@ class DeviceAccessAndAgentTest extends TestCase
         $this->assertSame('http', $message->fresh()->ack_via);
     }
 
+    // ── Pusher Channels (BROADCAST_CONNECTION=pusher) ─────────────────────
+
+    protected function pusherWebhook(array $events, ?string $secret = 'pusher-secret')
+    {
+        $body = json_encode(['time_ms' => now()->getTimestampMs(), 'events' => $events]);
+
+        return $this->call('POST', '/api/pusher/webhook', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_PUSHER_KEY' => 'pusher-key',
+            'HTTP_X_PUSHER_SIGNATURE' => hash_hmac('sha256', $body, (string) $secret),
+        ], $body);
+    }
+
+    public function test_with_pusher_the_phone_is_told_to_connect_to_pusher(): void
+    {
+        config(['broadcasting.default' => 'pusher', 'broadcasting.connections.pusher.key' => 'pusher-key',
+            'broadcasting.connections.pusher.options.cluster' => 'ap2', 'agents.socket_url' => null]);
+        [$agent, $token] = $this->approvedAgent();
+
+        $this->withToken($token)->getJson('/api/phone/status')->assertJson(['socket' => [
+            'url' => 'wss://ws-ap2.pusher.com/app/pusher-key?protocol=7&client=kotlin&version=1.0',
+            'key' => 'pusher-key',
+            'channel' => "private-phone.{$agent->id}",
+        ]]);
+    }
+
+    public function test_pusher_webhook_delivers_the_phones_socket_events(): void
+    {
+        config(['broadcasting.connections.pusher.key' => 'pusher-key', 'broadcasting.connections.pusher.secret' => 'pusher-secret']);
+        [$agent] = $this->approvedAgent();
+        $message = app(\App\Services\Agents\AgentMessenger::class)->send($agent, 'ping');
+
+        // Wrong secret: refused, nothing happens.
+        $this->pusherWebhook([[
+            'name' => 'client_event', 'channel' => "private-phone.{$agent->id}",
+            'event' => 'client-app-received', 'data' => json_encode(['msg_id' => $message->msg_id]),
+        ]], 'wrong')->assertUnauthorized();
+        $this->assertSame('sent', $message->fresh()->status);
+
+        // Signed: app-received marks it delivered; other channels / events are ignored.
+        $this->pusherWebhook([
+            ['name' => 'client_event', 'channel' => 'private-phone.999', 'event' => 'client-app-received', 'data' => '{}'],
+            ['name' => 'client_event', 'channel' => "private-phone.{$agent->id}", 'event' => 'client-other', 'data' => '{}'],
+            ['name' => 'client_event', 'channel' => "private-phone.{$agent->id}",
+                'event' => 'client-app-received', 'data' => json_encode(['msg_id' => $message->msg_id])],
+        ])->assertOk();
+
+        $this->assertSame('acked', $message->fresh()->status);
+        $this->assertSame('socket', $message->fresh()->ack_via);
+
+        // The phone's channel emptied: disconnect recorded.
+        $this->pusherWebhook([['name' => 'channel_vacated', 'channel' => "private-phone.{$agent->id}"]])->assertOk();
+        $this->assertNotNull($agent->fresh()->ws_disconnected_at);
+    }
+
     public function test_unacked_message_is_resent_then_failed(): void
     {
         [$agent] = $this->approvedAgent();

@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Cache;
 use Throwable;
 
 /**
- * Which phones have a live WebSocket right now? Asks the Reverb server for
+ * Which phones have a live WebSocket right now? Asks the socket server (Reverb or Pusher) for
  * its occupied private-phone.* channels (Pusher HTTP API), so the answer is
  * what the socket server actually holds — not a guess from timestamps.
  */
@@ -24,11 +24,20 @@ class PhoneConnections
     public function connectedIds(): ?array
     {
         return Cache::remember('phone-connections', self::CACHE_SECONDS, function () {
+            $driver = self::driver();
+            if ($driver === null) {
+                return null;
+            }
+
+            // Both list only occupied channels. Pusher gives subscription_count
+            // only when "subscription counting" is on, so it isn't asked there.
+            $query = ['filter_by_prefix' => 'private-phone.'];
+            if ($driver === 'reverb') {
+                $query['info'] = 'subscription_count';
+            }
+
             try {
-                $result = Broadcast::driver('reverb')->getPusher()->get('/channels', [
-                    'filter_by_prefix' => 'private-phone.',
-                    'info' => 'subscription_count',
-                ], true);
+                $result = Broadcast::driver($driver)->getPusher()->get('/channels', $query, true);
             } catch (Throwable) {
                 return null;
             }
@@ -46,6 +55,21 @@ class PhoneConnections
 
             return $ids;
         });
+    }
+
+    /**
+     * The phone socket server: "pusher" when BROADCAST_CONNECTION=pusher
+     * (Pusher Channels), else "reverb". null when broadcasting is off (log/null).
+     */
+    public static function driver(): ?string
+    {
+        $default = (string) config('broadcasting.default');
+
+        return match (config("broadcasting.connections.{$default}.driver")) {
+            'pusher' => $default,
+            'reverb' => $default,
+            default => null,
+        };
     }
 
     /** true / false, or null when the WebSocket server is down. */

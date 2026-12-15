@@ -2,8 +2,7 @@
 
 namespace App\Listeners\Agents;
 
-use App\Models\AgentDevice;
-use App\Services\Agents\AgentMessenger;
+use App\Services\Agents\PhoneSocketEvents;
 use Laravel\Reverb\Events\MessageReceived;
 use Laravel\Reverb\Protocols\Pusher\Contracts\ChannelManager;
 use Throwable;
@@ -11,9 +10,8 @@ use Throwable;
 /**
  * Runs inside the Reverb server (php artisan reverb:start) for every frame a
  * client sends. Picks out the app's events on a phone channel —
- *   { "event": "app-received", "channel": "private-phone.4", "data": { "msg_id": "…" } }
- * — and hands them to AgentMessenger. Event names are "app-…"; Pusher client
- * libraries require a "client-" prefix, so "client-app-…" is accepted too.
+ *   { "event": "client-app-received", "channel": "private-phone.4", "data": { "msg_id": "…" } }
+ * — and hands them to PhoneSocketEvents (the Pusher webhook does the same).
  *
  * Reverb still fires MessageReceived when it refused a client event (not a
  * member of the channel), so membership is checked again here: only a
@@ -31,32 +29,20 @@ class HandleAgentSocketMessage
                 return;
             }
 
-            // "client-app-received" (Pusher libraries) == "app-received" (raw socket).
-            $name = preg_replace('/^client-/', '', (string) ($frame['event'] ?? ''));
-            if (! str_starts_with($name, 'app-')) {
+            $name = (string) ($frame['event'] ?? '');
+            $channelName = (string) ($frame['channel'] ?? '');
+
+            if (! str_starts_with(preg_replace('/^client-/', '', $name), 'app-')
+                || ! str_starts_with($channelName, 'private-phone.')) {
                 return;
             }
 
-            if (! preg_match('/^private-phone\.(\d+)$/', (string) ($frame['channel'] ?? ''), $m)) {
-                return;
-            }
-
-            $channel = app(ChannelManager::class)->for($event->connection->app())->find($frame['channel']);
+            $channel = app(ChannelManager::class)->for($event->connection->app())->find($channelName);
             if (! $channel?->find($event->connection)) {
                 return;
             }
 
-            $agent = AgentDevice::find((int) $m[1]);
-            if (! $agent?->isApproved()) {
-                return;
-            }
-
-            $data = $frame['data'] ?? [];
-            if (is_string($data)) {
-                $data = json_decode($data, true);
-            }
-
-            app(AgentMessenger::class)->receive($agent, $name, is_array($data) ? $data : []);
+            app(PhoneSocketEvents::class)->clientEvent($channelName, $name, $frame['data'] ?? []);
         } catch (Throwable $e) {
             // Never let app logic take down the socket server.
             report($e);

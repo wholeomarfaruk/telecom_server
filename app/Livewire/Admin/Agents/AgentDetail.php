@@ -128,7 +128,9 @@ class AgentDetail extends Component
         $message = app(\App\Services\Agents\AgentMessenger::class)->send($this->agent, 'ping', ['note' => 'Test from admin panel']);
 
         $this->dispatch('toast', $message->error
-            ? ['type' => 'error', 'message' => 'Could not reach the WebSocket server — is `php artisan reverb:start` running?']
+            ? ['type' => 'error', 'message' => \App\Services\Agents\PhoneConnections::driver() === 'pusher'
+                ? 'Could not reach Pusher — check the PUSHER_* keys in .env'
+                : 'Could not reach the WebSocket server — is `php artisan reverb:start` running?']
             : ['type' => 'success', 'message' => 'Ping sent — waiting for the app to reply']);
     }
 

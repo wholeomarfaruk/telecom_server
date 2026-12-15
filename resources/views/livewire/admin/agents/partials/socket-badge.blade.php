@@ -1,6 +1,6 @@
 {{-- Live WebSocket state of a phone. $live: true | false | null (socket server down) --}}
 @if ($live === null)
-    <span class="inline-flex items-center gap-1.5 text-xs font-medium text-gray-400" title="The WebSocket server (php artisan reverb:start) isn't reachable">
+    <span class="inline-flex items-center gap-1.5 text-xs font-medium text-gray-400" title="{{ \App\Services\Agents\PhoneConnections::driver() === 'pusher' ? 'Pusher isn\'t reachable (check the PUSHER_* keys)' : 'The WebSocket server (php artisan reverb:start) isn\'t reachable' }}">
         <span class="w-2 h-2 rounded-full bg-gray-300"></span> Server offline
     </span>
 @elseif ($live)

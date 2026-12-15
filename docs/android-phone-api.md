@@ -415,9 +415,13 @@ What each SIM may do, and how. Cache it and re-fetch after approval or when told
 
 ---
 
-## WebSocket (Laravel Reverb, Pusher protocol)
+## WebSocket (Laravel Reverb or Pusher Channels, Pusher protocol)
 
-Only **approved phones** can join. Use any Pusher-protocol client (for example
+Only **approved phones** can join. Take the URL from `GET /api/phone/status` → `socket.url`:
+it points at Reverb, or at `wss://ws-<cluster>.pusher.com` when the server runs
+`BROADCAST_CONNECTION=pusher`. With Pusher, the phone's events reach the server through
+Pusher's webhook (`POST /api/pusher/webhook`), and **every event the phone sends must
+start with `client-`** (Pusher drops the others). Use any Pusher-protocol client (for example
 `pusher-java-client`) or a raw WebSocket.
 
 | | Local | Production |
@@ -583,8 +587,8 @@ Within 10 s, on the same channel (`data` must be an **object**):
 {"event":"app-received","channel":"private-phone.4","data":{"msg_id":"7418c4fa-…"}}
 ```
 
-With a Pusher client library, which needs a `client-` prefix, send
-`client-app-received` instead. It means the same thing.
+Send it as `client-app-received` (needed with Pusher; Reverb takes both names).
+It means the same thing.
 
 HTTP fallback while the socket is down: `POST /api/phone/received` with `{"msg_id":"…"}`.
 
@@ -595,7 +599,7 @@ HTTP fallback while the socket is down: `POST /api/phone/received` with `{"msg_i
 
 ### App → server data: `app-…`
 
-Send any event whose name starts with `app-` (or `client-app-` with a Pusher library):
+Send any event whose name starts with `app-`, as `client-app-…` on the socket (needed with Pusher):
 
 ```json
 {"event":"app-sent","channel":"private-phone.4","data":{"battery":77,"note":"hello"}}
