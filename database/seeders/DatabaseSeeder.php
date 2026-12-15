@@ -30,6 +30,7 @@ class DatabaseSeeder extends Seeder
             ProfileTypeSeeder::class,
             ServiceSeeder::class,
             ProductSeeder::class,
+            LibrarySeeder::class,
         ]);
         User::factory()->create([
             'name' => 'superadmin',
