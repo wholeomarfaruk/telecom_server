@@ -315,15 +315,7 @@ class SmsTransactions
     /** Our account of this wallet that has this number (not the one it came in on). */
     protected function ownAccount(?string $number, ?Service $wallet, ?AgentSimService $to): ?AgentSimService
     {
-        $tail = self::tail($number);
-        if (! $tail || ! $wallet) {
-            return null;
-        }
-
-        return AgentSimService::with('sim')->where('service_id', $wallet->id)
-            ->when($to, fn ($q) => $q->whereKeyNot($to->id))
-            ->get()
-            ->first(fn (AgentSimService $a) => self::tail($a->account_number) === $tail || self::tail($a->sim?->msisdn) === $tail);
+        return AgentSimService::ownByNumber($wallet?->id, $number, $to?->id);
     }
 
     /** The send money from our account [from] that this SMS is the other end of. */
@@ -352,12 +344,9 @@ class SmsTransactions
         return $same->count() === 1 ? $same->first() : null;   // two alike: don't guess
     }
 
-    /** Last 10 digits of a mobile number ("+8801812…" = "01812…"), or null. */
     protected static function tail(?string $number): ?string
     {
-        $digits = preg_replace('/\D+/', '', (string) $number);
-
-        return strlen($digits) >= 10 ? substr($digits, -10) : null;
+        return AgentSimService::numberTail($number);
     }
 
     /**

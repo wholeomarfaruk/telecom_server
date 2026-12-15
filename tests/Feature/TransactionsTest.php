@@ -1628,6 +1628,57 @@ class TransactionsTest extends TestCase
         $this->assertSame(1, Transaction::cashOuts()->where('status', Transaction::UNSETTLED)->count());
     }
 
+    public function test_send_to_our_own_sim_is_an_own_transfer_not_a_sale(): void
+    {
+        $this->secondPhone();   // our other SIM: 01711000099
+        $drawer = fn () => round((float) \App\Models\CashEntry::sum('amount'), 2);
+
+        // POS: the dialog knows it is our own SIM and asks for no payment.
+        $tx = $this->service()->createRequest(['service_action_id' => $this->cashIn->id, 'number' => '01711000099', 'amount' => 100,
+            'preferred_account_id' => $this->bkash->id], $this->admin);
+        Livewire::actingAs($this->admin)->test(Pos::class)
+            ->call('openAction', $tx->id, 'send')->assertSet('actPayment', 'transfer')
+            ->assertSee('Own transfer')->assertDontSee('Customer pays')
+            ->set('actPin', '1234')->call('confirmAction')->assertHasNoErrors();
+        $tx->refresh();
+        $this->assertSame(Transaction::PAY_TRANSFER, $tx->payment_status);
+        $this->assertNull($tx->charged);
+        $this->assertNull($tx->profile_id);
+        $this->service()->applyResult($this->phone, ['transaction' => $tx->reference, 'status' => 'successful', 'response' => 'Send Money successful', 'trx_id' => 'OWNSEND1']);
+        $this->assertSame(0.0, $drawer(), 'not a sale: the drawer does not move');
+
+        // "Paid" from anywhere else is turned into an own transfer too.
+        $tx2 = $this->service()->send($this->service()->createRequest(['service_action_id' => $this->cashIn->id, 'number' => '+8801711000099', 'amount' => 100,
+            'preferred_account_id' => $this->bkash->id], $this->admin), $this->admin, '1234', 'paid', 110);
+        $this->assertSame(Transaction::PAY_TRANSFER, $tx2->payment_status);
+        $this->assertSame(0.0, $drawer());
+
+        // A customer's number can't be called an own transfer.
+        $this->expectException(TransactionException::class);
+        $this->service()->send($this->request(100), $this->admin, '1234', 'transfer');
+    }
+
+    public function test_old_sends_to_our_own_sims_leave_the_cash_drawer(): void
+    {
+        $this->secondPhone();
+        $drawer = fn () => round((float) \App\Models\CashEntry::sum('amount'), 2);
+        $tx = $this->service()->send($this->request(100), $this->admin, '1234', 'paid', 100);
+        $this->service()->applyResult($this->phone, ['transaction' => $tx->reference, 'status' => 'successful', 'response' => 'ok', 'trx_id' => 'OLDSEND1']);
+        $other = $this->service()->send($this->request(200), $this->admin, '1234', 'paid', 200);
+        $this->assertSame(300.0, $drawer());
+        // It went to our own SIM (taken as a sale before this was known).
+        \Illuminate\Support\Facades\DB::table('transactions')->where('id', $tx->id)->update(['customer_number' => '01711000099']);
+
+        (require database_path('migrations/2026_12_16_000003_mark_sends_to_our_own_sims_as_transfers.php'))->up();
+
+        $tx->refresh();
+        $this->assertSame(Transaction::PAY_TRANSFER, $tx->payment_status);
+        $this->assertNull($tx->charged);
+        $this->assertSame(200.0, $drawer(), 'the ৳100 nobody paid goes back out');
+        $this->assertStringContainsString('own transfer', \App\Models\CashEntry::latest('id')->value('note'));
+        $this->assertSame(Transaction::PAY_PAID, $other->fresh()->payment_status, 'a customer\'s sale stays');
+    }
+
     public function test_old_rows_from_our_own_sims_become_settled_money_in(): void
     {
         [, $account2] = $this->secondPhone(4000);

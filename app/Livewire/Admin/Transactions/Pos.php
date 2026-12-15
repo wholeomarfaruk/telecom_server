@@ -500,6 +500,9 @@ class Pos extends Component
             $fee = $tx->fee !== null ? (float) $tx->fee : $tx->action?->expectedFee((float) $tx->amount);
             $this->actFee = $fee !== null ? \App\Models\Product::amountText($fee) : '';
         }
+        if (in_array($type, ['send', 'done'], true) && AgentSimService::ownByNumber($tx->service_id, $tx->customer_number)) {
+            $this->actPayment = Transaction::PAY_TRANSFER;   // to our own SIM: not a sale
+        }
         if (in_array($type, ['send', 'done'], true)) {
             $this->actCharged = \App\Models\Product::amountText($tx->product?->chargeFor((float) $tx->amount) ?? (float) $tx->amount);
             $this->actAccountId = (string) ($tx->preferred_account_id ?? '');
@@ -509,7 +512,7 @@ class Pos extends Component
         }
 
         // The customer: already on it, else the one whose number this is (their own, mother's, meter …).
-        if (in_array($type, ['send', 'done', 'settle'], true)) {
+        if (in_array($type, ['send', 'done', 'settle'], true) && $this->actPayment !== Transaction::PAY_TRANSFER) {
             $this->actProfileId = $tx->profile_id
                 ?? app(\App\Services\Customers\CustomerBook::class)->match($tx->customer_number, $tx->product, $tx->service_id)?->id
                 ?? $this->customerByNumber($tx->customer_number)?->id;
@@ -980,7 +983,8 @@ class Pos extends Component
             'counts' => $counts,
             'rows' => $rows,
             'stats' => [
-                'sold' => (float) Transaction::requests()->inShop()->where('status', Transaction::SUCCESSFUL)->where('completed_at', '>=', $today)->sum('amount'),
+                'sold' => (float) Transaction::requests()->inShop()->where('status', Transaction::SUCCESSFUL)->where('completed_at', '>=', $today)
+                    ->where(fn ($q) => $q->whereNull('payment_status')->orWhere('payment_status', '!=', Transaction::PAY_TRANSFER))->sum('amount'),
                 'received' => (float) Transaction::cashOuts()->inShop()->where('created_at', '>=', $today)->sum('amount'),
                 'due' => (float) Transaction::requests()->inShop()->where('payment_status', Transaction::PAY_DUE)->whereNotIn('status', [Transaction::FAILED, Transaction::CANCELLED])
                     ->sum(\Illuminate\Support\Facades\DB::raw('COALESCE(charged, amount)')),
@@ -1003,6 +1007,8 @@ class Pos extends Component
             'balAccount' => $this->balModal && $this->balAccountId ? AgentSimService::with(['service', 'sim.agentDevice'])->find($this->balAccountId) : null,
             'hasPin' => app(ActionPin::class)->isSet(auth()->user()),
             'act' => ($act = $this->actId ? Transaction::with(['product', 'wallet', 'action.product'])->visible()->find($this->actId) : null),
+            'actOwn' => $this->actModal && $act && in_array($this->actType, ['send', 'done'], true)
+                ? AgentSimService::ownByNumber($act->service_id, $act->customer_number)?->loadMissing('sim.agentDevice') : null,
             'actNumberLimit' => $this->actModal && $act?->action && in_array($this->actType, ['send', 'done'], true)
                 ? (new \App\Services\Routing\AccountLimits())->customerWarning($act->action, $act->customer_number, (float) $act->amount) : null,
             'actCustomer' => ($actCustomer = ($this->actModal || $this->editModal) && $this->actProfileId ? \App\Models\Profile::find($this->actProfileId) : null),

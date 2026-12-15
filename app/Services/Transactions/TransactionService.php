@@ -298,16 +298,19 @@ class TransactionService
             throw new TransactionException('Fee can\'t be below zero.');
         }
         $this->pin->verify($by, $pin);
-        if (! in_array($payment, [Transaction::PAY_PAID, Transaction::PAY_DUE], true)) {
-            throw new TransactionException('Choose Paid or Due.');
-        }
+        [$payment, $own] = $this->paymentFor($tx, $payment);
         if ($charged !== null && $charged < 0) {
             throw new TransactionException('Customer paid can\'t be below zero.');
         }
-        $charged = round($charged ?? ($tx->product?->chargeFor((float) $tx->amount) ?? (float) $tx->amount), 2);
+        // To our own SIM: nobody pays, no customer.
+        $charged = $own ? null : round($charged ?? ($tx->product?->chargeFor((float) $tx->amount) ?? (float) $tx->amount), 2);
+        if ($own) {
+            [$profileId, $profile] = [0, null];
+        }
 
         $tx = $this->transition($tx, [Transaction::REQUESTED], Transaction::PENDING, $by,
-            'Sent (' . $payment . ') · customer ' . ($payment === Transaction::PAY_DUE ? 'owes' : 'paid') . ' ৳' . number_format($charged, 2), [
+            $own ? 'Sent · own transfer to our SIM ' . static::accountLabel($own->loadMissing('sim.agentDevice')) . ' — not a sale'
+                : 'Sent (' . $payment . ') · customer ' . ($payment === Transaction::PAY_DUE ? 'owes' : 'paid') . ' ৳' . number_format($charged, 2), [
             'charged' => $charged,
             // What staff expect the wallet to take (0 = free offer). The SMS / balance, if they come, tell the real one.
             'fee' => $fee !== null ? round($fee, 2) : $tx->fee,
@@ -732,6 +735,28 @@ class TransactionService
         });
     }
 
+    /**
+     * Paid / Due — or, when the number is one of our own SIMs of this wallet,
+     * always "own transfer": balance moved between our SIMs is not a sale.
+     *
+     * @return array{0: string, 1: ?\App\Models\AgentSimService} [payment, our receiving account]
+     */
+    protected function paymentFor(Transaction $tx, string $payment): array
+    {
+        $own = $tx->isRequest() ? \App\Models\AgentSimService::ownByNumber($tx->service_id, $tx->customer_number) : null;
+        if ($own) {
+            return [Transaction::PAY_TRANSFER, $own];
+        }
+        if ($payment === Transaction::PAY_TRANSFER) {
+            throw new TransactionException('Own transfer is only for a number that is one of our own SIMs.');
+        }
+        if (! in_array($payment, [Transaction::PAY_PAID, Transaction::PAY_DUE], true)) {
+            throw new TransactionException('Choose Paid or Due.');
+        }
+
+        return [$payment, null];
+    }
+
     /** Our own send money arrived on another of our SIMs (its "received" SMS): noted on the request. */
     public function noteReceivedOnOwnSim(Transaction $tx, ?\App\Models\AgentSimService $to, array $parsed): void
     {
@@ -897,14 +922,15 @@ class TransactionService
         }
         $feeByHand = $fee !== null;
         $this->pin->verify($by, $pin);
-        if (! in_array($payment, [Transaction::PAY_PAID, Transaction::PAY_DUE], true)) {
-            throw new TransactionException('Choose Paid or Due.');
+        [$payment, $own] = $this->paymentFor($tx, $payment);
+        if ($own) {
+            [$profileId, $profile] = [0, null];
         }
         $account = $accountId ? \App\Models\AgentSimService::with('sim')->find($accountId) : null;
         if ($accountId && (! $account || $account->service_id !== $tx->service_id)) {
             throw new TransactionException("That SIM has no {$tx->wallet?->name} account.");
         }
-        $charged = round($charged ?? ($tx->product?->chargeFor((float) $tx->amount) ?? (float) $tx->amount), 2);
+        $charged = $own ? null : round($charged ?? ($tx->product?->chargeFor((float) $tx->amount) ?? (float) $tx->amount), 2);
         $fee = $feeByHand ? round($fee, 2) : $tx->action?->expectedFee((float) $tx->amount);
         $trxId = $trxId !== null && trim($trxId) !== '' ? mb_substr(strtoupper(trim($trxId)), 0, 40) : null;
 
@@ -939,7 +965,7 @@ class TransactionService
             if ($after !== null) {
                 $account->setBalance($after, 'manual');
             }
-            $this->event($fresh, $old, Transaction::SUCCESSFUL, $by, 'Done by hand on the wallet app (' . $payment . ') · customer paid ৳' . number_format($charged, 2));
+            $this->event($fresh, $old, Transaction::SUCCESSFUL, $by, 'Done by hand on the wallet app ' . ($charged === null ? '· own transfer — not a sale' : '(' . $payment . ') · customer paid ৳' . number_format($charged, 2)));
 
             return $fresh;
         });

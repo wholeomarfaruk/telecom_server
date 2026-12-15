@@ -59,7 +59,7 @@ class CashBook
                 'profile_id' => $tx->profile_id,
                 'note' => mb_substr(($type === 'payout' ? 'Gave · ' : ($diff > 0 ? 'Paid · ' : 'Back · '))
                     . $tx->title() . ' ' . ($tx->customer_number ?? '') . ' · ' . $tx->reference
-                    . ($diff < 0 && $type === 'sale' ? ' (' . Transaction::statusLabel($tx->status) . ')' : ''), 0, 250),
+                    . ($diff < 0 && $type === 'sale' ? ' (' . ($tx->isOwnTransfer() ? 'own transfer — not a sale' : Transaction::statusLabel($tx->status)) . ')' : ''), 0, 250),
                 'user_id' => auth()->id(),
             ]);
         }

@@ -53,6 +53,31 @@ class AgentSimService extends Pivot
         return $this->belongsTo(Service::class);
     }
 
+    /**
+     * Our own account of this wallet that has this number (its account number
+     * or its SIM's), if any — money to / from it moves between our own SIMs.
+     */
+    public static function ownByNumber(?int $walletId, ?string $number, ?int $exceptId = null): ?self
+    {
+        $tail = static::numberTail($number);
+        if (! $tail || ! $walletId) {
+            return null;
+        }
+
+        return static::with('sim')->where('service_id', $walletId)
+            ->when($exceptId, fn ($q) => $q->whereKeyNot($exceptId))
+            ->get()
+            ->first(fn (self $a) => static::numberTail($a->account_number) === $tail || static::numberTail($a->sim?->msisdn) === $tail);
+    }
+
+    /** Last 10 digits of a mobile number ("+8801812…" = "01812…"), or null. */
+    public static function numberTail(?string $number): ?string
+    {
+        $digits = preg_replace('/\D+/', '', (string) $number);
+
+        return strlen($digits) >= 10 ? substr($digits, -10) : null;
+    }
+
     /** Record a new balance (manual entry, the app, or a parsed SMS). */
     public function setBalance(float|string $amount, string $source): void
     {

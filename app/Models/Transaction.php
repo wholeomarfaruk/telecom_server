@@ -38,6 +38,8 @@ class Transaction extends Model
     public const PAY_PAID = 'paid';
     public const PAY_DUE = 'due';
     public const PAY_REFUNDED = 'refunded';
+    /** Sent to one of our own SIMs: not a sale, no customer pays, the cash drawer doesn't move. */
+    public const PAY_TRANSFER = 'transfer';
 
     public const ACCOUNT_TYPES = ['prepaid' => 'Prepaid', 'postpaid' => 'Postpaid', 'personal' => 'Personal', 'agent' => 'Agent'];
 
@@ -338,7 +340,19 @@ class Transaction extends Model
             self::PAY_PAID => 'bg-emerald-50 text-emerald-600',
             self::PAY_DUE => 'bg-red-50 text-red-500',
             self::PAY_REFUNDED => 'bg-gray-100 text-gray-500',
+            self::PAY_TRANSFER => 'bg-indigo-50 text-indigo-600',
             default => 'bg-amber-50 text-amber-600',
         };
+    }
+
+    public static function paymentLabel(?string $payment): string
+    {
+        return $payment === self::PAY_TRANSFER ? 'Own transfer' : ucfirst((string) $payment);
+    }
+
+    /** Money moved between our own SIMs (either end): nobody paid, nobody is paid. */
+    public function isOwnTransfer(): bool
+    {
+        return $this->payment_status === self::PAY_TRANSFER;
     }
 }

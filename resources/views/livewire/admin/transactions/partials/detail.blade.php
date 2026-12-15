@@ -16,7 +16,7 @@
                         <div class="flex justify-center gap-1.5 mt-2">
                             <span class="px-2 py-0.5 rounded-full text-xs font-medium {{ \App\Models\Transaction::statusColor($detail->status) }}">{{ \App\Models\Transaction::statusLabel($detail->status) }}</span>
                             @if ($detail->payment_status)
-                                <span class="px-2 py-0.5 rounded-full text-xs font-medium {{ \App\Models\Transaction::paymentColor($detail->payment_status) }}">{{ ucfirst($detail->payment_status) }}</span>
+                                <span class="px-2 py-0.5 rounded-full text-xs font-medium {{ \App\Models\Transaction::paymentColor($detail->payment_status) }}">{{ \App\Models\Transaction::paymentLabel($detail->payment_status) }}</span>
                             @endif
                         </div>
                         @if ($detail->status_reason) <p class="text-xs text-orange-600 mt-2">{{ $detail->status_reason }}</p> @endif

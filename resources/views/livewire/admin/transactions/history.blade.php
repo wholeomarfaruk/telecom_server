@@ -32,8 +32,8 @@
             </select>
             <select wire:model.live="payment" class="{{ $field }} pl-2.5 pr-8">
                 <option value="">Any payment</option>
-                @foreach (['unpaid', 'paid', 'due', 'refunded'] as $p)
-                    <option value="{{ $p }}">{{ ucfirst($p) }}</option>
+                @foreach (['unpaid', 'paid', 'due', 'refunded', 'transfer'] as $p)
+                    <option value="{{ $p }}">{{ \App\Models\Transaction::paymentLabel($p) }}</option>
                 @endforeach
             </select>
             <select wire:model.live="wallet" class="{{ $field }} pl-2.5 pr-8">
@@ -121,7 +121,7 @@
                                 <div class="flex flex-wrap gap-1">
                                     <span class="px-2 py-0.5 rounded-full text-xs font-medium {{ \App\Models\Transaction::statusColor($tx->status) }}">{{ \App\Models\Transaction::statusLabel($tx->status) }}</span>
                                     @if ($tx->payment_status && $tx->payment_status !== 'unpaid')
-                                        <span class="px-2 py-0.5 rounded-full text-xs font-medium {{ \App\Models\Transaction::paymentColor($tx->payment_status) }}">{{ ucfirst($tx->payment_status) }}</span>
+                                        <span class="px-2 py-0.5 rounded-full text-xs font-medium {{ \App\Models\Transaction::paymentColor($tx->payment_status) }}">{{ \App\Models\Transaction::paymentLabel($tx->payment_status) }}</span>
                                     @endif
                                 </div>
                             </td>

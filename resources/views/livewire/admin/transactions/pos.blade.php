@@ -197,7 +197,7 @@
                             <span class="inline-flex flex-wrap justify-end gap-1 mt-0.5">
                                 <span class="px-1.5 py-px rounded-full text-[11px] font-medium {{ \App\Models\Transaction::statusColor($tx->status) }}">{{ \App\Models\Transaction::statusLabel($tx->status) }}</span>
                                 @if ($tx->payment_status && $tx->payment_status !== 'unpaid')
-                                    <span class="px-1.5 py-px rounded-full text-[11px] font-medium {{ \App\Models\Transaction::paymentColor($tx->payment_status) }}">{{ ucfirst($tx->payment_status) }}</span>
+                                    <span class="px-1.5 py-px rounded-full text-[11px] font-medium {{ \App\Models\Transaction::paymentColor($tx->payment_status) }}">{{ \App\Models\Transaction::paymentLabel($tx->payment_status) }}</span>
                                 @endif
                             </span>
                         </div>
@@ -719,7 +719,13 @@
                     <p class="text-sm font-mono text-gray-600">{{ $act->customer_number }}</p>
                 </div>
                 <form wire:submit.prevent="confirmAction" class="px-6 pb-5 space-y-3">
-                    @if (in_array($actType, ['send', 'done'], true))
+                    @if (in_array($actType, ['send', 'done'], true) && ($actOwn ?? null))
+                        <div class="rounded-lg bg-indigo-50 border border-indigo-200 px-3 py-2.5 text-xs text-indigo-800 space-y-0.5">
+                            <p class="font-semibold text-sm"><i class="bx bx-transfer-alt"></i> Own transfer</p>
+                            <p>{{ $act->customer_number }} is our own SIM ({{ \App\Services\Transactions\TransactionService::accountLabel($actOwn) }}).</p>
+                            <p>Not a sale: no customer pays, the cash drawer doesn't change.</p>
+                        </div>
+                    @elseif (in_array($actType, ['send', 'done'], true))
                         @include('livewire.admin.transactions.partials.charge-input', ['model' => 'actCharged', 'amount' => $act->amount, 'suggested' => $act->product?->chargeFor((float) $act->amount) ?? $act->amount])
                         @include('livewire.admin.transactions.partials.payment-choice', ['model' => 'actPayment'])
                     @endif
@@ -744,7 +750,7 @@
                     @if ($actNumberLimit ?? null)
                         <p class="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-700"><i class="bx bx-tachometer"></i> {{ $actNumberLimit }}</p>
                     @endif
-                    @if (in_array($actType, ['send', 'done'], true))
+                    @if (in_array($actType, ['send', 'done'], true) && ! ($actOwn ?? null))
                         @include('livewire.admin.transactions.partials.customer-picker', ['hint' => 'Their khata: Due is added to what they owe. The number is saved under them.'])
                         @if (! $actCustomer)
                             <p x-data x-show="$wire.actPayment === 'due'" x-cloak class="-mt-2 text-xs text-amber-600"><i class="bx bx-info-circle"></i> Due with no customer stays out of any khata — pick who owes it.</p>
