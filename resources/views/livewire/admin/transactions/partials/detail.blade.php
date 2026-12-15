@@ -1,0 +1,108 @@
+{{-- Transaction details drawer. Needs $detail, closeDetail(); actions need openAction() ($withActions). --}}
+@php $tk = fn ($v) => '৳' . number_format((float) $v, 2); @endphp
+    @if ($detail)
+        <div class="fixed inset-0 z-50 flex justify-end bg-black/40" wire:click.self="closeDetail">
+            <div class="w-full max-w-md h-full bg-white shadow-2xl overflow-y-auto">
+                <div class="flex items-center justify-between px-5 py-4 border-b border-gray-100 sticky top-0 bg-white">
+                    <div>
+                        <p class="text-xs text-gray-400 font-mono">{{ $detail->reference }}</p>
+                        <h2 class="text-base font-semibold text-gray-900">{{ $detail->title() }}</h2>
+                    </div>
+                    <button type="button" wire:click="closeDetail" class="w-8 h-8 flex items-center justify-center rounded-full text-gray-400 hover:bg-gray-100"><i class="bx bx-x text-xl"></i></button>
+                </div>
+                <div class="p-5 space-y-4">
+                    <div class="text-center">
+                        <p class="text-3xl font-bold {{ $detail->direction === '+' ? 'text-emerald-600' : 'text-gray-900' }}">{{ $detail->direction }}{{ $tk($detail->amount) }}</p>
+                        <div class="flex justify-center gap-1.5 mt-2">
+                            <span class="px-2 py-0.5 rounded-full text-xs font-medium {{ \App\Models\Transaction::statusColor($detail->status) }}">{{ \App\Models\Transaction::statusLabel($detail->status) }}</span>
+                            @if ($detail->payment_status)
+                                <span class="px-2 py-0.5 rounded-full text-xs font-medium {{ \App\Models\Transaction::paymentColor($detail->payment_status) }}">{{ ucfirst($detail->payment_status) }}</span>
+                            @endif
+                        </div>
+                        @if ($detail->status_reason) <p class="text-xs text-orange-600 mt-2">{{ $detail->status_reason }}</p> @endif
+                        @if ($detail->flag_reason)
+                            <p class="text-xs mt-2 {{ $detail->needsCheck() ? 'text-red-600 font-semibold' : 'text-gray-500' }}">
+                                <i class="bx bx-error"></i> {{ $detail->flag_reason }}
+                                @if ($detail->verified_at) · checked genuine by {{ $detail->verifier?->name }}, {{ local_time($detail->verified_at)?->format('d M, h:i A') }} @endif
+                            </p>
+                        @endif
+                    </div>
+                    <dl class="grid grid-cols-3 gap-y-2 text-sm">
+                        @foreach ([
+                            [$detail->direction === '+' ? 'From' : 'To', $detail->customer_number],
+                            [$detail->product?->contactLabel() ?? 'Contact', $detail->contact_number],
+                            ['Type', $detail->action ? $detail->action->code . ' · ' . $detail->action->name : ($detail->kind === 'cash_out_received' && $detail->smsRule ? $detail->smsRule->code . ' · ' . $detail->smsRule->name : null)],
+                            ['SMS rule', $detail->kind !== 'cash_out_received' && $detail->smsRule ? $detail->smsRule->code : null],
+                            ['Operator', $detail->operator ? strtoupper($detail->operator) : null],
+                            ['Account type', $detail->account_type],
+                            ['Customer', $detail->profile ? $detail->profile->display_name . ($detail->profile->phone ? ' · ' . $detail->profile->phone : '') : $detail->customer_name],
+                            ['TrxID', $detail->trx_id],
+                            ['Our number', $detail->account_number],
+                            ['Phone', $detail->simLabel(' · ')],
+                            ['Balance before', $detail->balance_before !== null ? $tk($detail->balance_before) : null],
+                            ['Balance after', $detail->balance_after !== null ? $tk($detail->balance_after) : null],
+                            [$detail->direction === '+' ? 'Cash given' : 'Customer paid', $detail->charged !== null ? $tk($detail->charged) : null],
+                            [$detail->direction === '+' ? 'We kept' : 'Service charge', $detail->serviceCharge() !== null ? ($detail->serviceCharge() < 0 ? '−' . $tk(abs($detail->serviceCharge())) : $tk($detail->serviceCharge())) : null],
+                            ['Fee (wallet took)', $detail->fee !== null ? ((float) $detail->fee == 0 ? 'Free' : '−' . $tk($detail->fee)) . ($detail->fee_manual ? ' · set by hand' : '') : null],
+                            ['Commission', $detail->commission !== null ? ($detail->commission < 0 ? 'Fee ' . $tk(abs((float) $detail->commission)) : $tk($detail->commission)) : ($detail->balance_after !== null ? 'Unknown (balance moved by something else)' : null)],
+                            ['Profit', $detail->profit() !== null ? $tk($detail->profit()) : null],
+                            ['Created by', ($detail->creator?->name ?? $detail->channel) . ($detail->manual ? ' · by hand (no SMS / app)' : '')],
+                            ['Sent by', $detail->sender?->name],
+                            ['Note', $detail->note],
+                            ['Wallet reference', $detail->send_reference],
+                        ] as [$label, $value])
+                            @if ($value !== null && $value !== '')
+                                <dt class="text-gray-400">{{ $label }}</dt>
+                                <dd class="col-span-2 text-gray-800 break-words {{ in_array($label, ['To', 'From', 'TrxID', 'Our number'], true) ? 'font-mono' : '' }}">{{ $value }}</dd>
+                            @endif
+                        @endforeach
+                    </dl>
+                    @if ($detail->response)
+                        <div><p class="text-xs font-semibold text-gray-500 mb-1">Phone (USSD) answer</p><p class="text-sm text-gray-700 bg-gray-50 rounded-lg p-3 whitespace-pre-line">{{ $detail->response }}</p></div>
+                    @endif
+                    @if ($detail->sms_body)
+                        <div><p class="text-xs font-semibold text-gray-500 mb-1">SMS</p><p class="text-sm text-gray-700 bg-emerald-50/60 rounded-lg p-3 whitespace-pre-line">{{ $detail->sms_body }}</p></div>
+                    @endif
+                    <div>
+                        <p class="text-xs font-semibold text-gray-500 mb-2">History</p>
+                        <ol class="relative border-l border-gray-200 ml-1.5 space-y-3">
+                            @foreach ($detail->events as $event)
+                                <li class="ml-4">
+                                    <span class="absolute -left-1.5 mt-1.5 w-3 h-3 rounded-full border-2 border-white {{ str_contains(\App\Models\Transaction::statusColor($event->to_status), 'emerald') ? 'bg-emerald-500' : (str_contains(\App\Models\Transaction::statusColor($event->to_status), 'red') ? 'bg-red-500' : 'bg-indigo-400') }}"></span>
+                                    <p class="text-sm text-gray-800"><b>{{ \App\Models\Transaction::statusLabel($event->to_status) }}</b> · {{ $event->note }}</p>
+                                    <p class="text-xs text-gray-400">{{ local_time($event->created_at)?->format('d M, h:i:s A') }}{{ $event->user ? ' · ' . $event->user->name : '' }}</p>
+                                </li>
+                            @endforeach
+                        </ol>
+                    </div>
+                    @if ($detail->profile)
+                        <a href="{{ route('admin.customers.show', $detail->profile) }}" wire:navigate class="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">
+                            <i class="bx bx-book text-indigo-500"></i> {{ $detail->profile->display_name }}'s khata & numbers <i class="bx bx-chevron-right ml-auto text-gray-400"></i>
+                        </a>
+                    @endif
+                    @if ($withActions ?? false)
+                    @can('transaction.manage')
+                        <div class="flex flex-wrap gap-2 pt-2 border-t border-gray-100">
+                            @if (\App\Services\Transactions\TransactionService::editable($detail) && method_exists($this, 'openEdit'))
+                                <button type="button" wire:click="openEdit({{ $detail->id }})" class="inline-flex items-center gap-1 px-3 py-2 text-sm font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100"><i class="bx bx-edit-alt"></i> Edit</button>
+                            @endif
+                            @if ($detail->status !== 'cancelled' && method_exists($this, 'openEdit'))
+                                <button type="button" wire:click="openAction({{ $detail->id }}, 'fee')" class="px-3 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50" title="Free offer, or the wallet took a different fee">Set fee</button>
+                            @endif
+                            @if ($detail->status === 'requested' || ($detail->status === 'pending' && ! $detail->job_msg_id) || $detail->status === 'failed')
+                                <button type="button" wire:click="openAction({{ $detail->id }}, 'done')" class="px-3 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50" title="Staff did it on the wallet app">Done on the app</button>
+                            @endif
+                            @if (in_array($detail->status, ['processing', 'waiting', 'review'], true))
+                                <button type="button" wire:click="openAction({{ $detail->id }}, 'resolve')" class="px-3 py-2 text-sm font-medium text-white bg-orange-500 rounded-lg hover:bg-orange-600">Mark successful / failed</button>
+                            @endif
+                            @if (in_array($detail->status, ['review', 'failed'], true))
+                                <button type="button" wire:click="openAction({{ $detail->id }}, 'retry')" class="px-3 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50" title="Only if you checked the phone did NOT do it">Send again</button>
+                            @endif
+                        </div>
+                    @endcan
+                    @endif
+                </div>
+            </div>
+        </div>
+    @endif
+

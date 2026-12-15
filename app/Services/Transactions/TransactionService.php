@@ -1,0 +1,1283 @@
+<?php
+
+namespace App\Services\Transactions;
+
+use App\Services\Shops\Shops;
+use App\Models\AgentDevice;
+use App\Models\AgentMessage;
+use App\Models\AgentSim;
+use App\Models\Product;
+use App\Models\ServiceAction;
+use App\Models\Transaction;
+use App\Models\TransactionEvent;
+use App\Models\User;
+use App\Services\Agents\AgentMessenger;
+use App\Services\Routing\ServiceRouter;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * Every transaction status change goes through here (and is written to
+ * transaction_events).
+ *
+ *  createRequest()   customer panel / POS → requested
+ *  send()            staff + action PIN → pending, then dispatch()
+ *  dispatch()        pick a ready SIM account (ServiceRouter) and push a
+ *                    "job.assign" to its phone; nobody ready → stays pending
+ *                    (transactions:tick retries)
+ *  markProcessing()  the phone answered app-received for the job
+ *  applyResult()     the phone's USSD result: successful | failed | waiting
+ *  confirmFromSms()  a wallet SMS proves it (TrxID, balance) → successful
+ *  createCashOut()   wallet SMS "cash out received" → unsettled
+ *  settle()          staff + PIN → settled
+ *  markPaid / cancel / resolve  staff + PIN
+ *
+ * Money safety: once a phone may have run the USSD, a request is NEVER sent
+ * again automatically — unclear cases go to "review" for a human.
+ */
+class TransactionService
+{
+    public function __construct(
+        protected ActionPin $pin,
+        protected ServiceRouter $router,
+        protected AgentMessenger $messenger,
+    ) {
+    }
+
+    // ── Create ──────────────────────────────────────────────────────────
+
+    /**
+     * @param  array{service_action_id: int, number: string, amount: float|string, account_type?: ?string, customer_name?: ?string, note?: ?string}  $data
+     */
+    public function createRequest(array $data, ?User $by, string $channel = 'admin'): Transaction
+    {
+        $action = ServiceAction::with(['service', 'product'])->find($data['service_action_id'] ?? 0);
+        if (! $action || ! $action->product || ! $action->is_active || ! $action->service?->is_active || ! $action->product->is_active) {
+            throw new TransactionException('This service is not available right now.');
+        }
+        // Hidden from this screen (Admin → Services → Display) = not offered there.
+        $place = $channel === 'customer' ? 'customer' : 'pos';
+        if (! $action->shownIn($place)) {
+            throw new TransactionException('This service is not available right now.');
+        }
+
+        Shops::mustPick();
+        // The customer: chosen by staff, else the one this number belongs to.
+        $profile = $this->customerFor($data, $action->product, $action->service_id);
+        if ($profile && $action->product->asksContact() && blank($data['contact_number'] ?? null) && filled($profile->phone)) {
+            // Token / receipt SMS goes to their own number when none is given.
+            $data['contact_number'] = static::contactFor($action->product, (string) $profile->phone) ?? null;
+        }
+        $fields = array_merge($this->requestFields($action, $data), $this->customerFields($profile, $data));
+
+        return DB::transaction(function () use ($action, $fields, $channel, $by) {
+            $tx = Transaction::create([
+                'reference' => $this->newReference(),
+                'kind' => Transaction::KIND_REQUEST,
+                'direction' => '-',
+                'status' => Transaction::REQUESTED,
+                'payment_status' => Transaction::PAY_UNPAID,
+                'channel' => $channel,
+                'created_by' => $by?->id,
+            ] + $fields);
+            $this->event($tx, null, Transaction::REQUESTED, $by, "Created from {$channel}");
+
+            return $tx;
+        });
+    }
+
+    /** Statuses a request can still be edited in: nothing has been sent to a phone. */
+    public static function editable(Transaction $tx): bool
+    {
+        return $tx->kind === Transaction::KIND_REQUEST && (
+            in_array($tx->status, [Transaction::REQUESTED, Transaction::FAILED], true)
+            || ($tx->status === Transaction::PENDING && $tx->job_msg_id === null)
+        );
+    }
+
+    /**
+     * Fix a request before it runs: the customer typed a wrong number, picked
+     * "Agent cashout" for a personal number (→ Cash in), the wrong operator,
+     * or staff want it on a particular SIM. Every change is written to its
+     * history. Once sent (to the counter) it needs the action PIN.
+     *
+     * @param  array{service_action_id: int, number: string, amount: mixed, contact_number?: ?string, account_type?: ?string,
+     *               customer_name?: ?string, note?: ?string, preferred_account_id?: ?int}  $data
+     */
+    public function updateRequest(Transaction $tx, array $data, User $by, ?string $pin = null): Transaction
+    {
+        if ($tx->status !== Transaction::REQUESTED) {
+            $this->pin->verify($by, $pin);
+        }
+
+        $action = ServiceAction::with(['service', 'product'])->find($data['service_action_id'] ?? 0);
+        if (! $action || ! $action->product || ! $action->is_active || ! $action->service?->is_active || ! $action->product->is_active) {
+            throw new TransactionException('This service is not available right now.');
+        }
+        $fields = $this->requestFields($action, $data);
+        if (array_key_exists('profile_id', $data)) {
+            $fields['profile_id'] = $this->customerFor($data, $action->product, $action->service_id)?->id;
+        }
+
+        $preferred = null;
+        if (! empty($data['preferred_account_id'])) {
+            $preferred = \App\Models\AgentSimService::find($data['preferred_account_id']);
+            if (! $preferred || $preferred->service_id !== $action->service_id) {
+                throw new TransactionException("That SIM has no {$action->service->name} account.");
+            }
+        }
+        $fields['preferred_account_id'] = $preferred?->id;
+
+        return DB::transaction(function () use ($tx, $fields, $by) {
+            $fresh = Transaction::whereKey($tx->id)->lockForUpdate()->firstOrFail();
+            if (! static::editable($fresh)) {
+                throw new TransactionException('A phone already has it — it can no longer be changed.');
+            }
+
+            $changes = [];
+            foreach ($fields as $key => $value) {
+                $old = $fresh->getAttribute($key);
+                $same = is_numeric($old) && is_numeric($value) ? abs((float) $old - (float) $value) < 0.001 : (string) $old === (string) $value;
+                if (! $same) {
+                    $changes[$key] = ['from' => static::editLabel($key, $old), 'to' => static::editLabel($key, $value)];
+                }
+            }
+            if (! $changes) {
+                return $fresh;
+            }
+
+            $fresh->update($fields);
+            $this->event($fresh, $fresh->status, $fresh->status, $by,
+                'Edited: ' . collect($changes)->map(fn ($c, $k) => static::EDIT_NAMES[$k] . " {$c['from']} → {$c['to']}")->implode('; '),
+                ['changes' => $changes]);
+
+            return $fresh->refresh();
+        });
+    }
+
+    protected const EDIT_NAMES = [
+        'product_id' => 'service', 'service_id' => 'wallet', 'service_action_id' => 'action', 'customer_number' => 'number',
+        'contact_number' => 'contact', 'operator' => 'operator', 'account_type' => 'type', 'amount' => 'amount',
+        'customer_name' => 'name', 'note' => 'note', 'preferred_account_id' => 'SIM', 'profile_id' => 'customer',
+    ];
+
+    /**
+     * The customer for a new / edited entry: profile_id given (0 / null =
+     * none), else the one customer this number belongs to.
+     */
+    protected function customerFor(array $data, ?Product $product, ?int $walletId): ?\App\Models\Profile
+    {
+        if (array_key_exists('profile_id', $data)) {
+            if (empty($data['profile_id'])) {
+                return null;
+            }
+
+            return \App\Models\Profile::find($data['profile_id']) ?? throw new TransactionException('That customer is not found.');
+        }
+        $number = $product ? static::numberFor($product, (string) ($data['number'] ?? '')) : null;
+
+        return $number ? app(\App\Services\Customers\CustomerBook::class)->match($number, $product, $walletId) : null;
+    }
+
+    /** Send / done: the customer picked (null = keep, 0 = take them off). @return array<string, mixed> */
+    protected function customerChange(Transaction $tx, ?int $profileId, ?\App\Models\Profile $profile): array
+    {
+        if ($profileId === 0) {
+            return ['profile_id' => null];
+        }
+
+        return $profile ? ['profile_id' => $profile->id, 'customer_name' => $tx->profile_id === $profile->id && $tx->customer_name
+            ? $tx->customer_name : mb_substr((string) $profile->display_name, 0, 100)] : [];
+    }
+
+    /** @return array<string, mixed> */
+    protected function customerFields(?\App\Models\Profile $profile, array $data = []): array
+    {
+        if (! $profile) {
+            return [];
+        }
+
+        return ['profile_id' => $profile->id]
+            + (blank($data['customer_name'] ?? null) ? ['customer_name' => mb_substr((string) $profile->display_name, 0, 100)] : []);
+    }
+
+    protected static function editLabel(string $key, mixed $value): string
+    {
+        if ($value === null || $value === '') {
+            return '—';
+        }
+
+        return match ($key) {
+            'product_id' => (string) (\App\Models\Product::find($value)?->name ?? $value),
+            'service_id' => (string) (\App\Models\Service::find($value)?->name ?? $value),
+            'service_action_id' => (string) (ServiceAction::find($value)?->name ?? $value),
+            'profile_id' => (string) (\App\Models\Profile::find($value)?->display_name ?? $value),
+            'preferred_account_id' => static::accountLabel(\App\Models\AgentSimService::with('sim.agentDevice')->find($value)) ?? (string) $value,
+            'amount' => '৳' . number_format((float) $value, 2),
+            default => mb_strimwidth((string) $value, 0, 40, '…'),
+        };
+    }
+
+    public static function accountLabel(?\App\Models\AgentSimService $account): ?string
+    {
+        if (! $account) {
+            return null;
+        }
+        $sim = $account->sim;
+
+        return trim(($sim?->agentDevice?->nickname ?? 'Phone') . ($sim?->slot ? " · SIM {$sim->slot}" : '')
+            . ($account->account_number ?? $sim?->msisdn ? ' (' . ($account->account_number ?? $sim?->msisdn) . ')' : ''));
+    }
+
+    /**
+     * A request's checked fields from what was typed (create and edit).
+     *
+     * @return array<string, mixed>
+     */
+    protected function requestFields(ServiceAction $action, array $data): array
+    {
+        $product = $action->product;
+        $amount = round((float) ($data['amount'] ?? 0), 2);
+        if ($amount <= 0) {
+            throw new TransactionException('Enter an amount.');
+        }
+        if ($product->min_amount !== null && $amount < (float) $product->min_amount) {
+            throw new TransactionException("Minimum amount is ৳" . number_format((float) $product->min_amount));
+        }
+        if ($product->max_amount !== null && $amount > (float) $product->max_amount) {
+            throw new TransactionException("Maximum amount is ৳" . number_format((float) $product->max_amount));
+        }
+
+        $number = static::numberFor($product, (string) $data['number']);
+        if ($number === null) {
+            throw new TransactionException(static::numberError($product));
+        }
+
+        // Contact number (e.g. where the DPDC token SMS goes).
+        $contact = null;
+        if ($product->asksContact()) {
+            $raw = trim((string) ($data['contact_number'] ?? ''));
+            if ($raw === '' && $product->contactRequired()) {
+                throw new TransactionException('Enter the ' . strtolower($product->contactLabel()) . '.');
+            }
+            if ($raw !== '' && ($contact = static::contactFor($product, $raw)) === null) {
+                throw new TransactionException(static::contactError($product));
+            }
+        }
+
+        // Operator: never judged from the number — with MNP (number porting) 016… can be on GP.
+        // The tile the customer picked says it (an action for one operator); else only a guess.
+        $operator = $product->isMobileRecharge() ? static::operatorFor($action, $number) : null;
+
+        return [
+            'product_id' => $product->id,
+            'service_id' => $action->service_id,
+            'service_action_id' => $action->id,
+            'customer_number' => $number,
+            'contact_number' => $contact,
+            'operator' => $operator,
+            'account_type' => isset($data['account_type']) && array_key_exists($data['account_type'], $product->accountTypeOptions()) ? $data['account_type'] : null,
+            'amount' => $amount,
+            'customer_name' => filled($data['customer_name'] ?? null) ? mb_substr(trim($data['customer_name']), 0, 100) : null,
+            'note' => filled($data['note'] ?? null) ? mb_substr(trim($data['note']), 0, 1000) : null,
+        ];
+    }
+
+    // ── Send (staff) ────────────────────────────────────────────────────
+
+    /**
+     * @param  float|null  $charged  what the customer pays (199 sent, ৳200 taken); null = the service's charge rules
+     */
+    /** @param  int|null  $profileId  the customer; null = keep as it is, 0 = none */
+    /** @param  string|null  $reference  the wallet's "Reference" (bKash Send Money); empty = the script's default */
+    public function send(Transaction $tx, User $by, ?string $pin, string $payment, ?float $charged = null, ?float $fee = null, ?int $profileId = null, ?string $reference = null): Transaction
+    {
+        $reference = static::cleanReference($reference);
+        $profile = $profileId ? (\App\Models\Profile::find($profileId) ?? throw new TransactionException('That customer is not found.')) : null;
+        if ($fee !== null && $fee < 0) {
+            throw new TransactionException('Fee can\'t be below zero.');
+        }
+        $this->pin->verify($by, $pin);
+        if (! in_array($payment, [Transaction::PAY_PAID, Transaction::PAY_DUE], true)) {
+            throw new TransactionException('Choose Paid or Due.');
+        }
+        if ($charged !== null && $charged < 0) {
+            throw new TransactionException('Customer paid can\'t be below zero.');
+        }
+        $charged = round($charged ?? ($tx->product?->chargeFor((float) $tx->amount) ?? (float) $tx->amount), 2);
+
+        $tx = $this->transition($tx, [Transaction::REQUESTED], Transaction::PENDING, $by,
+            'Sent (' . $payment . ') · customer ' . ($payment === Transaction::PAY_DUE ? 'owes' : 'paid') . ' ৳' . number_format($charged, 2), [
+            'charged' => $charged,
+            // What staff expect the wallet to take (0 = free offer). The SMS / balance, if they come, tell the real one.
+            'fee' => $fee !== null ? round($fee, 2) : $tx->fee,
+            'payment_status' => $payment,
+            'sent_by' => $by->id,
+            'sent_at' => now(),
+            'send_reference' => $reference,
+        ] + $this->customerChange($tx, $profileId, $profile) + [
+            'status_reason' => null,
+        ]);
+
+        return $this->dispatch($tx);
+    }
+
+    /** Push a pending request to a phone, if a ready account exists. */
+    public function dispatch(Transaction $tx): Transaction
+    {
+        $tx->refresh();
+        if ($tx->status !== Transaction::PENDING || $tx->job_msg_id !== null) {
+            return $tx;
+        }
+
+        $pick = $tx->product ? $this->router->pick($tx->product, (float) $tx->amount, $tx->operator, $tx->service_action_id, $tx->preferred_account_id, $tx->account_type) : null;
+        if (! $pick) {
+            $reason = 'Waiting for a ready phone / SIM (connected, enough balance, limit left).';
+            if ($tx->product) {
+                $blocked = $this->router->candidates($tx->product, (float) $tx->amount, $tx->operator, $tx->service_action_id, $tx->preferred_account_id, $tx->account_type)['blocked'];
+                if ($tx->preferred_account_id) {
+                    $why = $blocked->first()['reasons'] ?? [];
+                    $reason = 'Waiting for the chosen SIM' . ($why ? ': ' . implode(', ', $why) : '') . '. Edit to change it.';
+                } elseif ($blocked->isNotEmpty()) {
+                    // Why each SIM can't: "SIM 1: Send money daily limit … · SIM 2: Phone not connected"
+                    $reason = 'Waiting for a ready phone / SIM — ' . $blocked->take(3)->map(fn ($r) => static::accountLabel($r['account']) . ': ' . implode(', ', $r['reasons']))->implode(' · ');
+                }
+            }
+            $tx->update(['status_reason' => mb_substr($reason, 0, 250)]);
+
+            return $tx;
+        }
+
+        $account = $pick['account'];
+        $sim = $pick['sim'];
+        $action = $pick['action'];
+        $vars = [
+            'msisdn' => $tx->customer_number,
+            'number' => $tx->customer_number,
+            'account' => $tx->customer_number,
+            'contact' => (string) $tx->contact_number,   // e.g. where the DPDC token SMS goes
+            'amount' => static::amountText($tx->amount),
+            'type' => (string) $tx->account_type,   // prepaid / postpaid / personal / agent
+            'reference' => (string) $tx->send_reference,   // staff's wallet reference; use {{reference|1}}
+        ];
+        $fill = fn (array $list) => collect($list)->map(fn ($s) => isset($s['value']) && is_string($s['value']) ? ['value' => static::render($s['value'], $vars)] + $s : $s)->all();
+
+        // Claim it first (with the job's message id) so two dispatchers can't
+        // both send it, and the phone's quick "app-received" finds it.
+        $msgId = (string) Str::uuid();
+        $claimed = Transaction::whereKey($tx->id)->where('status', Transaction::PENDING)->whereNull('job_msg_id')
+            ->update([
+                'job_msg_id' => $msgId,
+                'agent_sim_service_id' => $account->id,
+                'agent_device_id' => $pick['phone']->id,
+                'slot' => $sim->slot,
+                'account_number' => $account->account_number ?? $sim->msisdn,
+                'balance_before' => $account->balance,   // commission = after − (before − amount)
+            ]);
+        if (! $claimed) {
+            return $tx->refresh();
+        }
+
+        $message = $this->messenger->send($pick['phone'], 'job.assign', [
+            'transaction' => $tx->reference,
+            'transaction_id' => $tx->id,
+            'slot' => $sim->slot,
+            'wallet' => $pick['wallet']->code,
+            'service' => $tx->product?->code,
+            'action' => $action->code,
+            'ussd_code' => static::render((string) $action->ussd_code, $vars),
+            'account_type' => $tx->account_type,
+            // The customer type's own script (GP postpaid …), else the usual steps.
+            'steps' => $fill($action->stepsFor($tx->account_type)),
+            'rules' => $fill($action->allRules()),   // own + library issue rules, values filled like the steps
+            'timeout_seconds' => $action->timeout_seconds,
+            'requires_pin' => $action->usesPin($tx->account_type),
+            'number' => $tx->customer_number,
+            'amount' => (float) $tx->amount,
+            // The PIN is NOT stored here — AgentMessenger adds it only to the broadcast.
+        ], $msgId);
+
+        Transaction::whereKey($tx->id)->update([
+            'status_reason' => $message->error ? 'Phone not reached yet — will retry delivery.' : 'Sent to ' . $pick['phone']->nickname . ' · SIM ' . $sim->slot,
+        ]);
+        $this->event($tx, Transaction::PENDING, Transaction::PENDING, null, 'Job sent to phone', [
+            'phone' => $pick['phone']->nickname, 'slot' => $sim->slot, 'wallet' => $pick['wallet']->code, 'msg_id' => $message->msg_id,
+        ]);
+
+        return $tx->refresh();
+    }
+
+    // ── From the phone ──────────────────────────────────────────────────
+
+    /** The phone confirmed it got the job (app-received). */
+    public function markProcessing(AgentMessage $jobMessage): void
+    {
+        $tx = Transaction::where('job_msg_id', $jobMessage->msg_id)->first();
+        if ($tx && $tx->status === Transaction::PENDING) {
+            $this->transition($tx, [Transaction::PENDING], Transaction::PROCESSING, null, 'Phone received the job', [
+                'processing_at' => now(), 'job_asked_at' => null, 'job_alive_at' => null,
+                'status_reason' => 'The phone got it',
+            ]);
+        }
+    }
+
+    /**
+     * "app-job-status" { msg_id | transaction, state: queued|running|done|unknown, position? }:
+     * the phone's answer to "job.status", or sent by itself when a job waits in its
+     * line or starts running. Queued / running keeps the job alive (POS shows it);
+     * unknown (the phone has no such job) sends it to Check.
+     */
+    public function applyJobStatus(AgentDevice $phone, array $data): ?Transaction
+    {
+        $msgId = is_string($data['msg_id'] ?? null) ? $data['msg_id'] : null;
+        $tx = Transaction::where('agent_device_id', $phone->id)
+            ->when($msgId, fn ($q) => $q->where('job_msg_id', $msgId),
+                fn ($q) => $q->where('reference', (string) ($data['transaction'] ?? '-')))
+            ->first();
+
+        $state = $data['state'] ?? null;
+        if (! $tx || ! in_array($state, ['queued', 'running', 'done', 'unknown'], true)) {
+            return $tx;
+        }
+
+        // The phone has no such job (app reinstalled, data cleared …): staff check.
+        if ($state === 'unknown') {
+            if ($tx->status === Transaction::PROCESSING) {
+                return $this->transition($tx, [Transaction::PROCESSING], Transaction::REVIEW, null, 'Phone has no record of the job', [
+                    'job_asked_at' => null,
+                    'status_reason' => 'The phone has no record of this job. Check the wallet, then Resolve, or Send again if the money did not go.',
+                ]);
+            }
+
+            return $tx;
+        }
+
+        $position = (int) ($data['position'] ?? 0);
+        $reason = match ($state) {
+            'queued' => 'Waiting in the phone\'s line' . ($position > 0 ? " (#{$position})" : ''),
+            'running' => 'USSD action running on the phone',
+            default => 'The phone finished it, its result is on the way',
+        };
+        $alive = ['job_asked_at' => null, 'job_alive_at' => now(), 'status_reason' => $reason];
+
+        // Lost connection sent it to Check, but it is still on the phone: back to processing.
+        if ($tx->status === Transaction::REVIEW && $tx->processing_at) {
+            try {
+                return $this->transition($tx, [Transaction::REVIEW], Transaction::PROCESSING, null, $reason, $alive);
+            } catch (TransactionException) {
+                return $tx->fresh();
+            }
+        }
+
+        if ($tx->status === Transaction::PROCESSING) {
+            if ($tx->status_reason !== $reason) {
+                $this->event($tx, $tx->status, $tx->status, null, $reason);
+            }
+            $tx->update($alive);
+        }
+
+        return $tx;
+    }
+
+    /** The job could not be delivered (no app-received after retries). */
+    public function deliveryFailed(AgentMessage $jobMessage): void
+    {
+        $tx = Transaction::where('job_msg_id', $jobMessage->msg_id)->first();
+        if ($tx && $tx->status === Transaction::PENDING) {
+            // The phone *might* have it — never send it to another SIM by itself.
+            $this->transition($tx, [Transaction::PENDING], Transaction::REVIEW, null, 'Phone did not confirm the job', [
+                'status_reason' => 'The phone did not confirm it got the job. Check the phone, then mark successful / failed or send again.',
+            ]);
+        }
+    }
+
+    /**
+     * USSD result from the phone.
+     *
+     * @param  array{msg_id?: string, transaction?: string, status: string, response?: string, trx_id?: string, balance?: mixed, reason?: string}  $data
+     */
+    public function applyResult(AgentDevice $phone, array $data): ?Transaction
+    {
+        $tx = Transaction::query()
+            ->where('agent_device_id', $phone->id)
+            ->where(fn ($q) => $q->where('job_msg_id', (string) ($data['msg_id'] ?? '-'))->orWhere('reference', (string) ($data['transaction'] ?? '-')))
+            ->first();
+
+        $status = match ($data['status'] ?? null) {
+            'success', 'successful' => Transaction::SUCCESSFUL,
+            'failed', 'fail' => Transaction::FAILED,
+            'waiting', 'pending', 'underprocess' => Transaction::WAITING,
+            default => null,
+        };
+
+        if (! $tx || ! $status || ! in_array($tx->status, [Transaction::PENDING, Transaction::PROCESSING, Transaction::WAITING, Transaction::REVIEW], true)) {
+            return $tx;
+        }
+
+        $changes = [
+            'response' => isset($data['response']) ? mb_substr((string) $data['response'], 0, 2000) : $tx->response,
+            'status_reason' => isset($data['reason']) ? mb_substr((string) $data['reason'], 0, 250) : null,
+            'processing_at' => $tx->processing_at ?? now(),
+        ];
+        if (! empty($data['trx_id'])) {
+            $changes['trx_id'] = mb_substr((string) $data['trx_id'], 0, 40);
+        }
+        $expectedFee = $tx->fee !== null ? (float) $tx->fee : $tx->action?->expectedFee((float) $tx->amount);
+        // The fee the wallet wrote on the last USSD screen ("… Fee Tk 5.00 …"): the phone's, else read here.
+        $screenFee = isset($data['fee']) && is_numeric($data['fee']) ? (float) $data['fee'] : null;
+        if ($screenFee === null && isset($data['response'])) {
+            $screenFee = app(WalletSmsParser::class)->parse((string) $data['response'])['fee'] ?? null;
+        }
+        if (isset($data['balance']) && is_numeric($data['balance'])) {
+            $changes['balance_after'] = round((float) $data['balance'], 2);
+            [$changes['commission'], $fee] = Transaction::splitChange($tx->balance_before, $data['balance'], $tx->amount, $tx->direction, $screenFee, null, $expectedFee);
+            if (! $tx->fee_manual) {
+                $changes['fee'] = $fee;
+            }
+            $tx->account?->setBalance($data['balance'], 'app');
+        } elseif ($status === Transaction::SUCCESSFUL && $tx->fee === null && ($screenFee ?? $expectedFee)) {
+            $changes['fee'] = $screenFee ?? $expectedFee;   // no balance: the screen's fee, else the one we know it takes
+        }
+        if ($status !== Transaction::WAITING) {
+            $changes['completed_at'] = now();
+        }
+
+        return $this->transition($tx, [$tx->status], $status, null, 'Phone result: ' . $status, $changes);
+    }
+
+    // ── From SMS ────────────────────────────────────────────────────────
+
+    /**
+     * $accountBefore: the account's balance just before this SMS. If the
+     * phone already reported this same balance (job result), the SMS adds
+     * nothing new, so the balance taken when the job was sent is used.
+     */
+    public function confirmFromSms(Transaction $tx, array $parsed, int $phoneSmsId, string $body, ?int $smsRuleId = null, ?float $accountBefore = null): Transaction
+    {
+        $before = $accountBefore !== null && ($parsed['balance'] === null || round($accountBefore, 2) !== round((float) $parsed['balance'], 2))
+            ? $accountBefore
+            : $tx->balance_before;
+        [$commission, $fee] = Transaction::splitChange($before, $parsed['balance'] ?? $tx->balance_after, $tx->amount, $tx->direction,
+            $parsed['fee'] ?? null, $parsed['commission'] ?? null, $tx->fee !== null ? (float) $tx->fee : $tx->action?->expectedFee((float) $tx->amount));
+        if ($tx->fee_manual) {
+            $fee = $tx->fee;
+        }
+
+        if (! empty($parsed['balance'])) {
+            $tx->account?->setBalance($parsed['balance'], 'sms');
+        }
+
+        return $this->transition($tx, [Transaction::PENDING, Transaction::PROCESSING, Transaction::WAITING, Transaction::REVIEW], Transaction::SUCCESSFUL, null, 'Confirmed by SMS', [
+            'trx_id' => $parsed['trx_id'] ?? $tx->trx_id,
+            'balance_before' => $before,
+            'balance_after' => $parsed['balance'] ?? $tx->balance_after,
+            'commission' => $commission ?? $tx->commission,
+            'fee' => $fee ?? $tx->fee,
+            'sms_body' => mb_substr($body, 0, 2000),
+            'phone_sms_id' => $phoneSmsId,
+            'sms_rule_id' => $smsRuleId ?? $tx->sms_rule_id,
+            'completed_at' => now(),
+            'status_reason' => null,
+        ]);
+    }
+
+    /**
+     * The wallet SMS of a request the phone already finished (its USSD said
+     * "successful" first). Nothing changes status: the SMS is linked, and fills
+     * what the USSD screen didn't give (fee, TrxID, balance).
+     */
+    public function attachSmsToDone(Transaction $tx, array $parsed, int $phoneSmsId, string $body, ?int $smsRuleId = null): Transaction
+    {
+        $changes = [
+            'sms_body' => mb_substr($body, 0, 2000),
+            'phone_sms_id' => $phoneSmsId,
+            'sms_rule_id' => $smsRuleId ?? $tx->sms_rule_id,
+        ];
+        if ($tx->trx_id === null && ! empty($parsed['trx_id'])) {
+            $changes['trx_id'] = $parsed['trx_id'];
+        }
+        if ($tx->balance_after === null && isset($parsed['balance'])) {
+            $changes['balance_after'] = $parsed['balance'];
+        }
+        // The wallet's own word on the fee beats an estimate; a fee staff typed stays.
+        if (! $tx->fee_manual && isset($parsed['fee']) && $parsed['fee'] !== null) {
+            $changes['fee'] = round((float) $parsed['fee'], 2) ?: null;
+        }
+
+        $tx->update($changes);
+        $this->event($tx, $tx->status, $tx->status, null, 'Wallet SMS matched', array_filter([
+            'fee' => $changes['fee'] ?? null,
+            'trx_id' => $parsed['trx_id'] ?? null,
+        ], fn ($v) => $v !== null));
+
+        return $tx->refresh();
+    }
+
+    /** Money came into one of our wallet accounts ("cash out received" …), caught by an SMS rule. */
+    public function createCashOut(array $parsed, ?\App\Models\AgentSimService $account, ?int $walletId, int $phoneSmsId, string $body, ?\App\Models\SmsRule $rule = null, ?string $flagReason = null): ?Transaction
+    {
+        if (! empty($parsed['trx_id']) && Transaction::where('kind', Transaction::KIND_CASH_OUT)->where('trx_id', $parsed['trx_id'])->exists()) {
+            return null;   // same SMS seen before
+        }
+
+        [$commission, $fee] = Transaction::splitChange($parsed['balance_before'] ?? null, $parsed['balance'] ?? null, $parsed['amount'], '+',
+            $parsed['fee'] ?? null, $parsed['commission'] ?? null);
+
+        // Staff added it by hand (no SMS came in time): the SMS completes that entry.
+        if ($manual = $this->manualMatch($account, $walletId, $parsed)) {
+            [$commission, $fee] = Transaction::splitChange($manual->balance_before, $parsed['balance'] ?? null, $parsed['amount'], '+',
+                $parsed['fee'] ?? null, $parsed['commission'] ?? null);
+            $manual->update(array_filter([
+                'trx_id' => $parsed['trx_id'] ?? null,
+                'customer_number' => $manual->customer_number ?? ($parsed['number'] ?? null),
+                'profile_id' => $manual->profile_id ?? (! empty($parsed['number'])
+                    ? app(\App\Services\Customers\CustomerBook::class)->match($parsed['number'], $rule?->product, $walletId)?->id : null),
+                'balance_after' => $parsed['balance'] ?? null,
+                'commission' => $commission,
+                'fee' => $manual->fee_manual ? null : $fee,
+                'sms_body' => mb_substr($body, 0, 2000),
+                'phone_sms_id' => $phoneSmsId,
+                'sms_rule_id' => $rule?->id,
+                'flag_reason' => $flagReason ? mb_substr($flagReason, 0, 500) : null,
+            ], fn ($v) => $v !== null));
+            $this->event($manual, $manual->status, $manual->status, null, 'SMS arrived for this hand entry' . ($flagReason ? " · CHECK: {$flagReason}" : ''));
+
+            return $manual;
+        }
+
+        // Who sent it: the customer whose wallet number this is.
+        $profile = ! empty($parsed['number']) ? app(\App\Services\Customers\CustomerBook::class)->match($parsed['number'], $rule?->product, $walletId) : null;
+
+        return DB::transaction(function () use ($parsed, $account, $walletId, $phoneSmsId, $body, $rule, $flagReason, $commission, $fee, $profile) {
+            $sim = $account?->sim;
+            $tx = Transaction::create([
+                'reference' => $this->newReference(),
+                'kind' => Transaction::KIND_CASH_OUT,
+                'direction' => '+',
+                'status' => Transaction::UNSETTLED,
+                'service_id' => $walletId,
+                'customer_number' => $parsed['number'] ?? null,
+                'amount' => $parsed['amount'],
+                'agent_sim_service_id' => $account?->id,
+                'agent_device_id' => $sim?->agent_device_id,
+                'slot' => $sim?->slot,
+                'account_number' => $account?->account_number ?? $sim?->msisdn,
+                'trx_id' => $parsed['trx_id'] ?? null,
+                'balance_before' => $parsed['balance_before'] ?? null,
+                'balance_after' => $parsed['balance'] ?? null,
+                'commission' => $commission,
+                'fee' => $fee,
+                'sms_body' => mb_substr($body, 0, 2000),
+                'phone_sms_id' => $phoneSmsId,
+                'sms_rule_id' => $rule?->id,
+                'product_id' => $rule?->product_id,
+                'channel' => 'sms',
+                'flag_reason' => $flagReason ? mb_substr($flagReason, 0, 500) : null,
+            ] + $this->customerFields($profile));
+            $this->event($tx, null, Transaction::UNSETTLED, null, ($rule ? "{$rule->name} [{$rule->code}]" : 'Cash out received') . ' (SMS)'
+                . ($flagReason ? " · CHECK: {$flagReason}" : ''));
+
+            return $tx;
+        });
+    }
+
+    // ── Staff actions (all need the action PIN) ─────────────────────────
+
+    /** Optionally records who the customer was (Master profile). */
+    /**
+     * @param  float|null  $paidOut  cash given to the customer (1000 in, ৳985 given); null = the service's rules
+     */
+    public function settle(Transaction $tx, User $by, ?string $pin, ?int $profileId = null, ?float $paidOut = null): Transaction
+    {
+        $this->pin->verify($by, $pin);
+        if ($tx->fresh()->needsCheck()) {
+            throw new TransactionException('Check this cash out first (*247# balance) — mark it Genuine or Fake.');
+        }
+        if (! $tx->shop_id) {
+            Shops::mustPick();   // the shop giving the cash takes it
+        }
+        $profile = $profileId ? \App\Models\Profile::find($profileId) : null;   // 0 = none
+
+        if ($paidOut !== null && $paidOut < 0) {
+            throw new TransactionException('Cash given can\'t be below zero.');
+        }
+        $paidOut = round($paidOut ?? ($tx->product?->payoutFor((float) $tx->amount) ?? (float) $tx->amount), 2);
+
+        return $this->transition($tx, [Transaction::UNSETTLED], Transaction::SETTLED, $by,
+            'Settled · gave ৳' . number_format($paidOut, 2) . ($profile ? " · {$profile->display_name}" : ''), [
+            'charged' => $paidOut,
+            'settled_by' => $by->id, 'settled_at' => now(),
+        ] + ($profile ? ['profile_id' => $profile->id, 'customer_name' => mb_substr($profile->display_name, 0, 100)] : [])
+          + ($profileId === 0 ? ['profile_id' => null] : [])
+          + ($tx->shop_id ? [] : ['shop_id' => Shops::forNew()]));   // came by SMS: the shop that gave the cash takes it
+    }
+
+    /**
+     * A doubtful cash out (SmsGuard) was checked on the wallet (*247#) and
+     * the money is really there: it can be settled now, and its balance
+     * becomes our balance again.
+     */
+    public function verifyCashOut(Transaction $tx, User $by, ?string $pin): Transaction
+    {
+        $this->pin->verify($by, $pin);
+
+        return DB::transaction(function () use ($tx, $by) {
+            $fresh = Transaction::whereKey($tx->id)->lockForUpdate()->firstOrFail();
+            if ($fresh->status !== Transaction::UNSETTLED || ! $fresh->needsCheck()) {
+                throw new TransactionException('Nothing to check on this one.');
+            }
+
+            $fresh->update(['verified_by' => $by->id, 'verified_at' => now()]);
+            $this->event($fresh, $fresh->status, $fresh->status, $by, 'Checked: genuine');
+
+            $account = $fresh->agent_sim_service_id ? \App\Models\AgentSimService::find($fresh->agent_sim_service_id) : null;
+            if ($account && $fresh->balance_after !== null && (! $account->balance_updated_at || $account->balance_updated_at->lte($fresh->created_at))) {
+                $account->setBalance($fresh->balance_after, 'sms');
+            }
+            $sms = $fresh->phone_sms_id ? \App\Models\PhoneSms::find($fresh->phone_sms_id) : null;
+            if ($sms) {
+                $sms->forceFill(['flag' => null])->saveQuietly();
+                app(SmsGuard::class)->learnSmsc($account, $sms->smsc);
+            }
+
+            return $fresh;
+        });
+    }
+
+    /** A doubtful cash out was a fake SMS: no money came, it is closed. */
+    public function rejectCashOut(Transaction $tx, User $by, ?string $pin, ?string $note = null): Transaction
+    {
+        $this->pin->verify($by, $pin);
+        $tx = $this->transition($tx, [Transaction::UNSETTLED], Transaction::CANCELLED, $by, 'Fake SMS' . ($note ? " · {$note}" : ''), [
+            'status_reason' => 'Fake SMS — no money came',
+        ]);
+        if ($tx->phone_sms_id) {
+            \App\Models\PhoneSms::whereKey($tx->phone_sms_id)->update(['flag' => 'fake']);
+        }
+
+        return $tx;
+    }
+
+    // ── No SMS (wallet app, SMS lost): staff enter it by hand ───────────
+
+    /**
+     * Money came into one of our accounts but no SMS came (sent from the
+     * wallet app …). A later SMS for it completes this entry (manualMatch).
+     * Our balance moves with it, so the next SMS still adds up.
+     */
+    public function createManualMoneyIn(\App\Models\AgentSimService $account, array $data, User $by, ?string $pin): Transaction
+    {
+        $this->pin->verify($by, $pin);
+        Shops::mustPick();
+        $amount = round((float) ($data['amount'] ?? 0), 2);
+        if ($amount <= 0) {
+            throw new TransactionException('Enter the amount that came in.');
+        }
+        $number = trim((string) ($data['number'] ?? ''));
+        if ($number !== '' && ($number = static::cleanNumber($number, true)) === null) {
+            throw new TransactionException('Check the sender number.');
+        }
+        $trx = strtoupper(trim((string) ($data['trx_id'] ?? '')));
+        if ($trx !== '' && Transaction::where('kind', Transaction::KIND_CASH_OUT)->where('trx_id', $trx)->exists()) {
+            throw new TransactionException("TrxID {$trx} is already in the list.");
+        }
+
+        $code = $account->account_kind === 'agent' ? 'cash_out_received' : 'send_money_received';
+        $product = Product::find($data['product_id'] ?? 0) ?? Product::where('code', $code)->first();
+        $profile = array_key_exists('profile_id', $data)
+            ? $this->customerFor($data, $product, $account->service_id)
+            : ($number ? app(\App\Services\Customers\CustomerBook::class)->match($number, $product, $account->service_id) : null);
+
+        return DB::transaction(function () use ($account, $amount, $number, $trx, $product, $data, $by, $profile) {
+            $sim = $account->sim;
+            $before = $account->balance;
+            $tx = Transaction::create([
+                'reference' => $this->newReference(),
+                'kind' => Transaction::KIND_CASH_OUT,
+                'direction' => '+',
+                'status' => Transaction::UNSETTLED,
+                'service_id' => $account->service_id,
+                'product_id' => $product?->id,
+                'customer_number' => $number ?: null,
+                'amount' => $amount,
+                'agent_sim_service_id' => $account->id,
+                'agent_device_id' => $sim?->agent_device_id,
+                'slot' => $sim?->slot,
+                'account_number' => $account->account_number ?? $sim?->msisdn,
+                'trx_id' => $trx ?: null,
+                'balance_before' => $before,
+                'balance_after' => $before !== null ? round((float) $before + $amount, 2) : null,
+                'note' => filled($data['note'] ?? null) ? mb_substr(trim($data['note']), 0, 1000) : null,
+                'channel' => 'manual',
+                'manual' => true,
+                'created_by' => $by->id,
+            ] + $this->customerFields($profile));
+            if ($before !== null) {
+                $account->setBalance((float) $before + $amount, 'manual');
+            }
+            $this->event($tx, null, Transaction::UNSETTLED, $by, 'Added by hand (no SMS)');
+
+            return $tx;
+        });
+    }
+
+    /**
+     * Staff did it on the wallet app themselves (no phone job, maybe no SMS
+     * ever): it is done. The fee is the action's expected fee, our balance
+     * goes down by amount + fee.
+     */
+    public function markDoneByHand(Transaction $tx, User $by, ?string $pin, string $payment, ?float $charged = null, ?int $accountId = null, ?string $trxId = null, ?float $fee = null, ?int $profileId = null): Transaction
+    {
+        // $profileId: null = keep, 0 = none
+        $profile = $profileId ? (\App\Models\Profile::find($profileId) ?? throw new TransactionException('That customer is not found.')) : null;
+        if ($fee !== null && $fee < 0) {
+            throw new TransactionException('Fee can\'t be below zero.');
+        }
+        $feeByHand = $fee !== null;
+        $this->pin->verify($by, $pin);
+        if (! in_array($payment, [Transaction::PAY_PAID, Transaction::PAY_DUE], true)) {
+            throw new TransactionException('Choose Paid or Due.');
+        }
+        $account = $accountId ? \App\Models\AgentSimService::with('sim')->find($accountId) : null;
+        if ($accountId && (! $account || $account->service_id !== $tx->service_id)) {
+            throw new TransactionException("That SIM has no {$tx->wallet?->name} account.");
+        }
+        $charged = round($charged ?? ($tx->product?->chargeFor((float) $tx->amount) ?? (float) $tx->amount), 2);
+        $fee = $feeByHand ? round($fee, 2) : $tx->action?->expectedFee((float) $tx->amount);
+        $trxId = $trxId !== null && trim($trxId) !== '' ? mb_substr(strtoupper(trim($trxId)), 0, 40) : null;
+
+        return DB::transaction(function () use ($tx, $by, $payment, $charged, $account, $fee, $trxId, $feeByHand, $profile, $profileId) {
+            $fresh = Transaction::whereKey($tx->id)->lockForUpdate()->firstOrFail();
+            if (! static::editable($fresh)) {
+                throw new TransactionException('A phone already has it — wait for its result, or resolve it.');
+            }
+
+            $before = $account?->balance;
+            $after = $before !== null ? round((float) $before - (float) $fresh->amount - (float) $fee, 2) : null;
+            $old = $fresh->status;
+            $fresh->update([
+                'status' => Transaction::SUCCESSFUL,
+                'payment_status' => $payment,
+                'charged' => $charged,
+                'fee' => $fee,
+                'fee_manual' => $feeByHand,
+                'manual' => true,
+                'agent_sim_service_id' => $account?->id,
+                'agent_device_id' => $account?->sim?->agent_device_id,
+                'slot' => $account?->sim?->slot,
+                'account_number' => $account ? ($account->account_number ?? $account->sim?->msisdn) : null,
+                'balance_before' => $before,
+                'balance_after' => $after,
+                'trx_id' => $trxId ?? $fresh->trx_id,
+                'sent_by' => $by->id,
+                'sent_at' => $fresh->sent_at ?? now(),
+                'completed_at' => now(),
+                'status_reason' => 'Done on the wallet app by ' . $by->name,
+            ] + $this->customerChange($fresh, $profileId, $profile));
+            if ($after !== null) {
+                $account->setBalance($after, 'manual');
+            }
+            $this->event($fresh, $old, Transaction::SUCCESSFUL, $by, 'Done by hand on the wallet app (' . $payment . ') · customer paid ৳' . number_format($charged, 2));
+
+            return $fresh;
+        });
+    }
+
+    /**
+     * The wallet took a different fee than counted — free offers (first
+     * transactions free, priyo number …) or a wrong guess. Final: no SMS or
+     * phone result changes it afterwards.
+     */
+    public function setFee(Transaction $tx, float $fee, User $by, ?string $pin, ?string $note = null): Transaction
+    {
+        $this->pin->verify($by, $pin);
+        if ($fee < 0) {
+            throw new TransactionException('Fee can\'t be below zero.');
+        }
+        if (in_array($tx->status, [Transaction::CANCELLED], true)) {
+            throw new TransactionException('It was cancelled.');
+        }
+
+        $old = $tx->fee;
+        $tx->update(['fee' => round($fee, 2), 'fee_manual' => true]);
+        $this->event($tx, $tx->status, $tx->status, $by, 'Fee set by hand: '
+            . ($old !== null ? '৳' . number_format((float) $old, 2) : '—') . ' → ৳' . number_format($fee, 2) . (filled($note) ? " · {$note}" : ''));
+
+        return $tx->refresh();
+    }
+
+    /** The real balance read on the wallet (*247#, app): the SMS check counts from it again. */
+    public function setBalanceByHand(\App\Models\AgentSimService $account, float $balance, User $by, ?string $pin): void
+    {
+        $this->pin->verify($by, $pin);
+        if ($balance < 0) {
+            throw new TransactionException('Balance can\'t be below zero.');
+        }
+        $old = $account->balance;
+        $account->setBalance($balance, 'manual');
+        activity('transactions')->causedBy($by)->performedOn($account)->event('updated')
+            ->log("Balance of {$account->service?->name} " . static::accountLabel($account->loadMissing('sim.agentDevice')) . ' set by hand: '
+                . ($old !== null ? '৳' . number_format((float) $old, 2) : '—') . ' → ৳' . number_format($balance, 2));
+    }
+
+    /** A hand-made money-in entry this SMS is about: same account, amount and sender (or TrxID), still open, recent. */
+    public function manualMatch(?\App\Models\AgentSimService $account, ?int $walletId, array $parsed): ?Transaction
+    {
+        $candidates = Transaction::query()
+            ->where('kind', Transaction::KIND_CASH_OUT)->where('manual', true)->whereNull('phone_sms_id')
+            ->where('status', '!=', Transaction::CANCELLED)
+            ->where('service_id', $walletId)
+            ->when($account, fn ($q) => $q->where('agent_sim_service_id', $account->id))
+            ->where('amount', $parsed['amount'])
+            ->where('created_at', '>=', now()->subDay())
+            ->orderBy('id')->get();
+
+        if (! empty($parsed['trx_id']) && ($byTrx = $candidates->firstWhere('trx_id', $parsed['trx_id']))) {
+            return $byTrx;
+        }
+        $tail = ! empty($parsed['number']) ? substr($parsed['number'], -10) : null;
+
+        return $candidates->first(fn (Transaction $t) => $t->trx_id === null
+            && ($t->customer_number === null || $tail === null || substr((string) $t->customer_number, -10) === $tail));
+    }
+
+    public function markPaid(Transaction $tx, User $by, ?string $pin): Transaction
+    {
+        $this->pin->verify($by, $pin);
+        if ($tx->payment_status !== Transaction::PAY_DUE) {
+            throw new TransactionException('This one is not due.');
+        }
+
+        $tx->update(['payment_status' => Transaction::PAY_PAID]);
+        $this->event($tx, $tx->status, $tx->status, $by, 'Due paid');
+
+        return $tx;
+    }
+
+    /** Only before any phone got it. Paid money is marked refunded. */
+    public function cancel(Transaction $tx, User $by, ?string $pin, ?string $reason = null): Transaction
+    {
+        $this->pin->verify($by, $pin);
+        if (! ($tx->status === Transaction::REQUESTED || ($tx->status === Transaction::PENDING && $tx->job_msg_id === null))) {
+            throw new TransactionException('A phone may already be working on it — it can no longer be cancelled.');
+        }
+
+        return $this->transition($tx, [Transaction::REQUESTED, Transaction::PENDING], Transaction::CANCELLED, $by, 'Cancelled', [
+            'payment_status' => $tx->payment_status === Transaction::PAY_PAID ? Transaction::PAY_REFUNDED : $tx->payment_status,
+            'status_reason' => filled($reason) ? mb_substr($reason, 0, 250) : 'Cancelled by staff',
+            'completed_at' => now(),
+        ]);
+    }
+
+    /** Staff decide an unclear one (checked on the phone / with the customer). */
+    public function resolve(Transaction $tx, User $by, ?string $pin, string $status, ?string $note = null): Transaction
+    {
+        $this->pin->verify($by, $pin);
+        if (! in_array($status, [Transaction::SUCCESSFUL, Transaction::FAILED], true)) {
+            throw new TransactionException('Choose successful or failed.');
+        }
+
+        return $this->transition($tx, [Transaction::PROCESSING, Transaction::WAITING, Transaction::REVIEW], $status, $by, 'Resolved by staff', [
+            'status_reason' => filled($note) ? mb_substr($note, 0, 250) : 'Checked by staff',
+            'completed_at' => now(),
+        ]);
+    }
+
+    /** Send a "review" one again — staff checked the phone did NOT do it. */
+    public function retry(Transaction $tx, User $by, ?string $pin): Transaction
+    {
+        $this->pin->verify($by, $pin);
+
+        $tx = $this->transition($tx, [Transaction::REVIEW, Transaction::FAILED], Transaction::PENDING, $by, 'Sent again', [
+            'job_msg_id' => null, 'agent_sim_service_id' => null, 'agent_device_id' => null, 'slot' => null,
+            'response' => null, 'status_reason' => null, 'completed_at' => null, 'processing_at' => null,
+        ]);
+
+        return $this->dispatch($tx);
+    }
+
+    /**
+     * The phone's WebSocket dropped (network lost, app closed). A job it was running
+     * may or may not have gone through, so it goes to Check straight away rather than
+     * after the timeout. If the phone comes back and reports the result, applyResult()
+     * still completes it from Check. Never sent again by itself: staff check first.
+     * ("waiting" ones only wait for the wallet's SMS, which the phone forwards later.)
+     */
+    public function phoneLost(AgentDevice $phone): int
+    {
+        $moved = 0;
+        Transaction::where('agent_device_id', $phone->id)->where('status', Transaction::PROCESSING)->get()
+            ->each(function (Transaction $tx) use (&$moved) {
+                try {
+                    $this->transition($tx, [Transaction::PROCESSING], Transaction::REVIEW, null, 'Phone lost connection', [
+                        'status_reason' => 'The phone lost connection while running this. If it comes back and reports, this completes by itself. Otherwise check the wallet: then Resolve, or Send again if the money did not go.',
+                    ]);
+                    $moved++;
+                } catch (TransactionException) {
+                    // It moved on meanwhile (the result came in): nothing to do.
+                }
+            });
+
+        return $moved;
+    }
+
+    // ── Background (transactions:tick) ──────────────────────────────────
+
+    /** Dispatch waiting ones; move stuck ones to review. Returns [dispatched, reviewed]. */
+    public function tick(): array
+    {
+        $dispatched = 0;
+        Transaction::where('status', Transaction::PENDING)->whereNull('job_msg_id')->orderBy('id')->limit(50)->get()
+            ->each(function (Transaction $tx) use (&$dispatched) {
+                if ($this->dispatch($tx)->job_msg_id) {
+                    $dispatched++;
+                }
+            });
+
+        $reviewed = 0;
+        Transaction::with('action')->where('status', Transaction::WAITING)->get()
+            ->each(function (Transaction $tx) use (&$reviewed) {
+                $limit = ($tx->action?->timeout_seconds ?? 120) + 600;
+                if (($tx->processing_at ?? $tx->sent_at)?->lt(now()->subSeconds($limit))) {
+                    $this->toCheck($tx, 'No answer in time', 'No confirmation SMS came. Check the wallet, then mark successful / failed.');
+                    $reviewed++;
+                }
+            });
+
+        Transaction::with('action')->where('status', Transaction::PROCESSING)->get()
+            ->each(function (Transaction $tx) use (&$reviewed) {
+                if ($this->checkRunning($tx)) {
+                    $reviewed++;
+                }
+            });
+
+        return [$dispatched, $reviewed];
+    }
+
+    /**
+     * A job on the phone past its time. The phone runs jobs one by one, so it may
+     * still be in its line: ask it ("job.status") before Check. Returns true when
+     * the job went to Check.
+     */
+    protected function checkRunning(Transaction $tx): bool
+    {
+        $started = $tx->processing_at ?? $tx->sent_at;
+        if (! $started) {
+            return false;
+        }
+
+        if ($started->lt(now()->subSeconds((int) config('agents.jobs.max_running_seconds', 900)))) {
+            return $this->toCheck($tx, 'Ran too long', 'The phone has had this too long without a result. Check the wallet, then Resolve, or Send again if the money did not go.');
+        }
+
+        // Asked already: the answer (queued / running) clears job_asked_at.
+        if ($tx->job_asked_at) {
+            return $tx->job_asked_at->lt(now()->subSeconds((int) config('agents.jobs.answer_seconds', 30)))
+                && $this->toCheck($tx, 'Phone did not answer', 'The phone gave no result and did not answer when asked. Check the phone / wallet, then Resolve or Send again.');
+        }
+
+        $due = $tx->job_alive_at
+            ? $tx->job_alive_at->lt(now()->subSeconds((int) config('agents.jobs.recheck_seconds', 60)))
+            : $started->lt(now()->subSeconds(($tx->action?->timeout_seconds ?? 120) + 120));
+        if (! $due) {
+            return false;
+        }
+
+        $phone = $tx->agent_device_id ? AgentDevice::find($tx->agent_device_id) : null;
+        if (! $phone || app(\App\Services\Agents\PhoneConnections::class)->isConnected($phone->id) !== true) {
+            return $this->toCheck($tx, 'No answer in time', 'The phone gave no result and is not connected. Check the phone / wallet, then Resolve or Send again.');
+        }
+
+        $this->messenger->send($phone, 'job.status', ['transaction' => $tx->reference, 'job_msg_id' => $tx->job_msg_id]);
+        $tx->update(['job_asked_at' => now()]);
+        $this->event($tx, $tx->status, $tx->status, null, 'Asked the phone if it is still running');
+
+        return false;
+    }
+
+    protected function toCheck(Transaction $tx, string $note, string $reason): bool
+    {
+        try {
+            $this->transition($tx, [$tx->status], Transaction::REVIEW, null, $note, ['job_asked_at' => null, 'status_reason' => $reason]);
+
+            return true;
+        } catch (TransactionException) {
+            return false;   // moved on meanwhile (the result came in)
+        }
+    }
+
+    // ── Helpers ─────────────────────────────────────────────────────────
+
+    protected function transition(Transaction $tx, array $from, string $to, ?User $by, string $note, array $changes = [], array $data = []): Transaction
+    {
+        return DB::transaction(function () use ($tx, $from, $to, $by, $note, $changes, $data) {
+            $fresh = Transaction::whereKey($tx->id)->lockForUpdate()->firstOrFail();
+            if (! in_array($fresh->status, $from, true)) {
+                throw new TransactionException('This transaction is now "' . Transaction::statusLabel($fresh->status) . '" — refresh and try again.');
+            }
+
+            $old = $fresh->status;
+            $fresh->update(['status' => $to] + $changes);
+            $this->event($fresh, $old, $to, $by, $note, $data);
+
+            return $fresh;
+        });
+    }
+
+    protected function event(Transaction $tx, ?string $from, string $to, ?User $by, ?string $note = null, array $data = []): void
+    {
+        TransactionEvent::create([
+            'transaction_id' => $tx->id,
+            'from_status' => $from,
+            'to_status' => $to,
+            'note' => $note ? mb_substr($note, 0, 250) : null,
+            'data' => $data ?: null,
+            'user_id' => $by?->id,
+            'created_at' => now(),
+        ]);
+    }
+
+    protected function newReference(): string
+    {
+        do {
+            $ref = 'TX' . now()->format('ymd') . strtoupper(Str::random(5));
+        } while (Transaction::where('reference', $ref)->exists());
+
+        return $ref;
+    }
+
+    public static function needsMobileNumber(Product $product): bool
+    {
+        return $product->takesMobileNumber();
+    }
+
+    /**
+     * The number for this service, cleaned, or null when it's wrong.
+     * A fixed length (Services → edit) wins: DPDC 10, mobile 11, Rocket 12 digits.
+     */
+    public static function numberFor(Product $product, string $input): ?string
+    {
+        if (! $product->number_length) {
+            return static::cleanNumber($input, $product->takesMobileNumber());
+        }
+
+        $digits = preg_replace('/\D+/', '', $input);
+        if ($product->takesMobileNumber() && str_starts_with($digits, '880') && strlen($digits) === $product->number_length + 2) {
+            $digits = '0' . substr($digits, 3);   // +8801711… → 01711…
+        }
+        if (strlen($digits) !== $product->number_length) {
+            return null;
+        }
+        // An 11-digit mobile number must look like one; longer wallet numbers (Rocket 12) only by length.
+        if ($product->takesMobileNumber() && $product->number_length === 11 && ! preg_match('/^01[3-9]\d{8}$/', $digits)) {
+            return null;
+        }
+
+        return $digits;
+    }
+
+    /**
+     * The contact number (optional or required — once typed it must be right):
+     * exactly the service's contact digits; 11 digits must look like a mobile number.
+     */
+    public static function contactFor(Product $product, string $input): ?string
+    {
+        $digits = preg_replace('/\D+/', '', $input);
+        $length = $product->contactDigits();
+        if ($length === 11 && str_starts_with($digits, '880') && strlen($digits) === 13) {
+            $digits = '0' . substr($digits, 3);
+        }
+        if (strlen($digits) !== $length) {
+            return null;
+        }
+
+        return $length === 11 && ! preg_match('/^01[3-9]\d{8}$/', $digits) ? null : $digits;
+    }
+
+    public static function contactError(Product $product): string
+    {
+        return "Enter the {$product->contactDigits()}-digit " . strtolower($product->contactLabel())
+            . ($product->contactDigits() === 11 ? ' (01…).' : '.');
+    }
+
+    public static function numberError(Product $product): string
+    {
+        $label = strtolower($product->numberLabel());
+
+        return $product->number_length
+            ? "Enter the {$product->number_length}-digit {$label}."
+            : ($product->takesMobileNumber() ? 'Enter a valid 11-digit mobile number (01…).' : "Enter a valid {$label}.");
+    }
+
+    /** "+8801711…", "8801711…", "01711-…" → "01711…"; meter / account numbers: digits only. */
+    public static function cleanNumber(string $input, bool $mobile): ?string
+    {
+        $digits = preg_replace('/\D+/', '', $input);
+        if ($mobile) {
+            if (str_starts_with($digits, '880')) {
+                $digits = '0' . substr($digits, 3);
+            }
+
+            return preg_match('/^01[3-9]\d{8}$/', $digits) ? $digits : null;
+        }
+
+        return preg_match('/^\d{3,20}$/', $digits) ? $digits : null;
+    }
+
+    /** The action's own operator when it serves exactly one; else a guess from the prefix (may be wrong after MNP). */
+    public static function operatorFor(ServiceAction $action, string $number): ?string
+    {
+        $ops = $action->operators ?? [];
+
+        return count($ops) === 1 ? $ops[0] : static::operatorOf($number);
+    }
+
+    /** Prefix guess only — a ported number keeps its old prefix. */
+    public static function operatorOf(string $number): ?string
+    {
+        return match (substr($number, 0, 3)) {
+            '017', '013' => 'gp',
+            '018' => 'robi',
+            '016' => 'airtel',
+            '019', '014' => 'banglalink',
+            '015' => 'teletalk',
+            default => null,
+        };
+    }
+
+    public static function amountText(float|string $amount): string
+    {
+        $value = (float) $amount;
+
+        return floor($value) == $value ? (string) (int) $value : number_format($value, 2, '.', '');
+    }
+
+    /** {{msisdn}} {{amount}} … → values. {{PIN}} stays for the phone to fill. */
+    /** Wallet reference as typed: one line, ≤ 50 characters, no {{ }}; blank = none. */
+    public static function cleanReference(?string $reference): ?string
+    {
+        $reference = trim((string) preg_replace('/\s+/u', ' ', str_replace(['{', '}'], '', (string) $reference)));
+
+        return $reference === '' ? null : mb_substr($reference, 0, 50);
+    }
+
+    /**
+     * Fills {{name}} from the job; {{name|default}} uses the default when the
+     * job has no value for it ({{reference|1}} → staff's reference, else "1").
+     * {{PIN}} is left for the phone. An unknown name without a default stays as it is.
+     */
+    public static function render(string $template, array $vars): string
+    {
+        return preg_replace_callback('/\{\{\s*(\w+)\s*(?:\|([^}]*))?\}\}/', function ($m) use ($vars) {
+            if (strtoupper($m[1]) === 'PIN') {
+                return $m[0];
+            }
+            $value = $vars[strtolower($m[1])] ?? null;
+            if (($value === null || $value === '') && isset($m[2])) {
+                return trim($m[2]);
+            }
+
+            return $value === null ? $m[0] : (string) $value;
+        }, $template);
+    }
+}

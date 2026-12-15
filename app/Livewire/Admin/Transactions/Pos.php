@@ -1,0 +1,1018 @@
+<?php
+
+namespace App\Livewire\Admin\Transactions;
+
+use App\Models\AgentSimService;
+use App\Models\CustomerAccount;
+use App\Models\PhoneSms;
+use App\Models\ServiceAction;
+use App\Models\Transaction;
+use App\Services\Shops\Shops;
+use App\Services\Transactions\ActionPin;
+use App\Services\Transactions\TransactionException;
+use App\Services\Transactions\TransactionService;
+use Illuminate\Support\Facades\Hash;
+use Livewire\Attributes\Url;
+use Livewire\Component;
+
+/**
+ * Admin → POS: requests arrive live (customer panel or added here), staff
+ * send them with their action PIN, phones run them; cash outs received by
+ * SMS wait here to be settled; due payments are collected here.
+ */
+class Pos extends Component
+{
+    public const TABS = ['new', 'active', 'review', 'cashout', 'due', 'done'];
+
+    #[Url(except: 'new')]
+    public string $tab = 'new';
+
+    #[Url(except: '')]
+    public string $search = '';
+
+    /** Quick view drawer: '' (closed) | cashout | sms | balance. */
+    public string $drawer = '';
+
+    /** Drawer SMS list: all | check | fake | money. */
+    public string $smsFilter = 'all';
+
+    /** Plays a sound when this grows. */
+    public int $lastNewCount = -1;
+
+    /** Plays a sound / flashes the cash out panel when this grows. */
+    public int $lastCashOutCount = -1;
+
+    /** Newest wallet SMS seen, to flash the SMS panel when one arrives. */
+    public int $lastSmsId = -1;
+
+    /** Wallet SMS staff must look at: nothing picked them up, or they look fake. */
+    public const SMS_ATTENTION = \App\Services\Transactions\SmsTransactions::ATTENTION;
+
+    // Add request
+    public bool $addModal = false;
+    public int $addStep = 1; // 1 service · 2 number · 3 amount · 4 confirm
+    public string $addActionId = '';
+    public string $addNumber = '';
+    public string $addContact = '';   // only when the service asks (DPDC token SMS …)
+    public string $addAmount = '';
+    public string $addAccountType = '';
+    public string $addCustomerName = '';
+    public string $addNote = '';
+    public bool $addSendNow = true;
+    public string $addPayment = 'paid';
+    public string $addPin = '';
+    public string $addCharged = '';       // what the customer pays; blank = the service's charge rules
+    public ?int $addProfileId = null;     // the customer (picked from a saved number / name, or matched)
+    public bool $addSaveNumber = false;   // save this number under the customer, with a nickname
+    public string $addSaveLabel = '';     // "1st meter", "Rasel er bKash"
+    public string $addSaveRelation = 'self';
+
+    // PIN-protected action on one transaction
+    public bool $actModal = false;
+    public ?int $actId = null;
+    public string $actType = '';          // send | settle | paid | cancel | resolve | retry
+    public string $actPayment = 'paid';
+    public string $actStatus = 'successful';
+    public string $actNote = '';
+    public string $actPin = '';
+    public string $actCharged = '';       // send / done: what the customer pays · settle: cash given
+    public string $actAccountId = '';     // done by hand: which of our accounts did it
+    public string $actTrx = '';           // done by hand: TrxID from the wallet app
+    public string $actReference = '';     // send: the wallet's "Reference" (blank = script default, e.g. "1")
+    public string $actFee = '';           // send / done / fee: what the wallet takes from us (0 = free offer)
+
+    // Money in by hand (no SMS came: wallet app, SMS lost)
+    public bool $miModal = false;
+    public string $miAccountId = '';
+    public string $miAmount = '';
+    public string $miNumber = '';
+    public string $miTrx = '';
+    public string $miNote = '';
+    public string $miPin = '';
+
+    // Balance set by hand (read on *247# / the wallet app)
+    public bool $balModal = false;
+    public ?int $balAccountId = null;
+    public string $balValue = '';
+    public string $balPin = '';
+
+    // Customer on send / done / settle / edit (Master profile of type "Customer")
+    public ?int $actProfileId = null;
+    public string $customerSearch = '';
+    public bool $customerAdding = false;
+    public string $newCustomerName = '';
+    public string $newCustomerPhone = '';
+
+    // Edit a request before it runs (wrong number, wrong service, chosen SIM …)
+    public bool $editModal = false;
+    public ?int $editId = null;
+    public string $editActionId = '';
+    public string $editNumber = '';
+    public string $editContact = '';
+    public string $editAmount = '';
+    public string $editAccountType = '';
+    public string $editCustomerName = '';
+    public string $editNote = '';
+    public string $editAccountId = '';   // '' = best ready SIM
+    public string $editPin = '';
+
+    // Details
+    public ?int $detailId = null;
+
+    // Action PIN setup
+    public bool $pinModal = false;
+    public string $pinPassword = '';
+    public string $pinNew = '';
+    public string $pinConfirm = '';
+
+    public function mount(): void
+    {
+        abort_unless(auth()->user()->can('transaction.view'), 403);
+        if (! in_array($this->tab, self::TABS, true)) {
+            $this->tab = 'new';
+        }
+    }
+
+    protected function manage(): void
+    {
+        abort_unless(auth()->user()->can('transaction.manage'), 403);
+    }
+
+    protected function fail(string $field, TransactionException $e): void
+    {
+        $this->addError($field, $e->getMessage());
+    }
+
+    // ── Add request ─────────────────────────────────────────────────────
+
+    public function openAdd(?int $actionId = null): void
+    {
+        abort_unless(auth()->user()->can('transaction.create'), 403);
+        $this->resetValidation();
+        $this->reset(['addNumber', 'addContact', 'addAmount', 'addAccountType', 'addCustomerName', 'addNote', 'addPin', 'addCharged',
+            'addProfileId', 'addSaveNumber', 'addSaveLabel', 'addSaveRelation']);
+        $this->addActionId = $actionId ? (string) $actionId : '';
+        $this->addStep = $actionId ? 2 : 1;
+        $this->addSendNow = auth()->user()->can('transaction.manage');
+        $this->addPayment = 'paid';
+        $this->addModal = true;
+        if ($actionId) {
+            $this->addPick($actionId);   // tile on the POS screen: straight to the number, default account type set
+        }
+    }
+
+    /** Step 1: tap a service tile → go to the number. */
+    public function addPick(int $actionId): void
+    {
+        $this->addActionId = (string) $actionId;
+        $this->addAccountType = (string) \App\Models\ServiceAction::with('product')->find($actionId)?->product?->defaultAccountType();
+        $this->resetValidation();
+        $this->addStep = 2;
+    }
+
+    /** Validation per step: 1 service, 2 number, 3 amount. */
+    protected function addRules(int $step): array
+    {
+        return [
+            1 => ['addActionId' => 'required|integer'],
+            2 => ['addNumber' => ['required', 'string', 'max:25', 'regex:/^\+?[0-9 \-]{6,25}$/']],
+            3 => ['addAmount' => 'required|numeric|min:1'],
+        ][$step] ?? [];
+    }
+
+    protected function validateAddStep(int $step): void
+    {
+        $this->validate($this->addRules($step), [], ['addActionId' => 'service', 'addNumber' => 'number', 'addAmount' => 'amount']);
+
+        // Number step: the service's own rules (exact length, contact number).
+        $product = $step === 2 ? \App\Models\ServiceAction::with('product')->find((int) $this->addActionId)?->product : null;
+        if (! $product) {
+            return;
+        }
+
+        $errors = [];
+        if (($clean = TransactionService::numberFor($product, $this->addNumber)) === null) {
+            $errors['addNumber'] = TransactionService::numberError($product);
+        } else {
+            $this->addNumber = $clean;
+        }
+        if ($product->asksContact()) {
+            $raw = trim($this->addContact);
+            if ($raw === '' && $product->contactRequired()) {
+                $errors['addContact'] = 'Enter the ' . strtolower($product->contactLabel()) . '.';
+            } elseif ($raw !== '' && ($contact = TransactionService::contactFor($product, $raw)) === null) {
+                $errors['addContact'] = TransactionService::contactError($product);
+            } elseif ($raw !== '') {
+                $this->addContact = $contact;
+            }
+        }
+        if ($errors) {
+            throw \Illuminate\Validation\ValidationException::withMessages($errors);
+        }
+    }
+
+    public function addNext(): void
+    {
+        // A name / nickname / part of a saved number typed: Enter takes it only when exactly
+        // one saved number fits (money must not go to a guessed number); else tap one.
+        $product = $this->addStep === 2 ? $this->addProduct() : null;
+        $letters = preg_match('/[^\d\s+\-]/u', $this->addNumber) === 1;
+        if ($product && ($letters || TransactionService::numberFor($product, $this->addNumber) === null)) {
+            $all = $this->addSuggestions();
+            $saved = $all->reject(fn ($r) => $r['unsaved'] ?? false);
+            if ($saved->count() === 1) {
+                $this->useSuggestion($saved->first());
+            } elseif ($letters || $all->isNotEmpty()) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['addNumber' => $all->isEmpty()
+                    ? "No saved number for \"{$this->addNumber}\" — type the number."
+                    : 'Tap the right one below' . ($letters ? '' : ', or type the full number') . '.']);
+            }
+        }
+        $this->validateAddStep($this->addStep);
+        if ($this->addStep === 2) {
+            $this->matchAddCustomer();
+        }
+        $this->addStep = min(4, $this->addStep + 1);
+    }
+
+    // ── Add request: find the number by number, name or nickname ─────────
+
+    protected function addProduct(): ?\App\Models\Product
+    {
+        return ServiceAction::with('product')->find((int) $this->addActionId)?->product;
+    }
+
+    protected function addSuggestions(): \Illuminate\Support\Collection
+    {
+        return app(\App\Services\Customers\CustomerBook::class)->suggest($this->addNumber, $this->addProduct(),
+            ServiceAction::whereKey((int) $this->addActionId)->value('service_id'));
+    }
+
+    /** Typing again after a pick: it may be another person's number now. */
+    public function updatedAddNumber(): void
+    {
+        $this->forgetAddCustomer();
+    }
+
+    /** The picked / matched person no longer fits: their name and token number go too. */
+    protected function forgetAddCustomer(): void
+    {
+        if ($this->addProfileId && ($p = \App\Models\Profile::find($this->addProfileId))) {
+            if ($this->addCustomerName === $p->display_name) {
+                $this->addCustomerName = '';
+            }
+            $product = $this->addProduct();
+            if ($product && $p->phone && $this->addContact !== '' && $this->addContact === TransactionService::contactFor($product, $p->phone)) {
+                $this->addContact = '';
+            }
+        }
+        $this->reset(['addProfileId', 'addSaveLabel', 'addSaveNumber']);
+    }
+
+    /** Ticked "save this number": their own number, or someone else's (mother …)? */
+    public function updatedAddSaveNumber(): void
+    {
+        $p = $this->addProfileId ? \App\Models\Profile::find($this->addProfileId) : null;
+        $product = $this->addProduct();
+        $this->addSaveRelation = ! $p || CustomerAccount::kindFor($product) === 'bill'
+            || app(\App\Services\Customers\CustomerBook::class)->ownNumber($p, CustomerAccount::digits($this->addNumber))
+            ? 'self' : 'other';
+    }
+
+    /** A saved number / own phone from the list ("a12" / "p5"). */
+    public function pickSuggestion(string $key): void
+    {
+        $row = $this->addSuggestions()->firstWhere('key', $key);
+        if (! $row) {
+            return;
+        }
+        $this->useSuggestion($row);
+        $this->addNextQuietly();
+    }
+
+    /** A recent number of this service. */
+    public function pickRecent(string $number): void
+    {
+        $this->forgetAddCustomer();
+        $this->addNumber = $number;
+        $this->addNextQuietly();
+    }
+
+    protected function useSuggestion(array $row): void
+    {
+        $this->forgetAddCustomer();
+        $product = $this->addProduct();
+        $this->addNumber = $row['number'];
+        $this->addProfileId = $row['profile_id'];
+        $this->addCustomerName = (string) ($row['profile_name'] ?? '');
+        $this->addSaveLabel = (string) ($row['label'] ?? '');
+        if ($row['account_type'] && array_key_exists($row['account_type'], $product?->accountTypeOptions() ?? [])) {
+            $this->addAccountType = $row['account_type'];
+        }
+        $this->resetValidation();
+    }
+
+    /** Next step if the number step is fine; else stay and show why. */
+    protected function addNextQuietly(): void
+    {
+        try {
+            $this->validateAddStep(2);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->setErrorBag($e->validator->errors());
+
+            return;
+        }
+        $this->matchAddCustomer();
+        $this->addStep = 3;
+    }
+
+    /** The customer this number belongs to; their phone gets the DPDC token SMS when none given. */
+    protected function matchAddCustomer(): void
+    {
+        $product = $this->addProduct();
+        $book = app(\App\Services\Customers\CustomerBook::class);
+        if (! $this->addProfileId && ($p = $book->match($this->addNumber, $product, ServiceAction::whereKey((int) $this->addActionId)->value('service_id')))) {
+            $this->addProfileId = $p->id;
+            $this->addCustomerName = $this->addCustomerName ?: $p->display_name;
+        }
+        $profile = $this->addProfileId ? \App\Models\Profile::find($this->addProfileId) : null;
+        if ($profile && $product?->asksContact() && trim($this->addContact) === '' && $profile->phone) {
+            $this->addContact = (string) (TransactionService::contactFor($product, $profile->phone) ?? '');
+        }
+    }
+
+    /** For the add form: saved / recent numbers, the customer, last amounts, a twin sent just now. */
+    protected function addData(): array
+    {
+        if (! $this->addModal || $this->addStep < 2 || ! ($product = $this->addProduct())) {
+            return [];
+        }
+        $book = app(\App\Services\Customers\CustomerBook::class);
+        $customer = $this->addProfileId ? \App\Models\Profile::find($this->addProfileId) : null;
+        $number = TransactionService::numberFor($product, $this->addNumber);
+
+        return [
+            'suggest' => $this->addStep === 2 && trim($this->addNumber) !== '' ? $this->addSuggestions() : collect(),
+            'recent' => $this->addStep === 2 && trim($this->addNumber) === '' ? $book->recent($product) : collect(),
+            'customer' => $customer,
+            'balance' => $customer ? $book->balance($customer) : 0.0,
+            'amounts' => $this->addStep === 3 && $number ? $book->lastAmounts($product, $number) : [],
+            'people' => $this->addStep === 3 && ! $customer && mb_strlen(trim($this->addCustomerName)) >= 2 ? $book->search($this->addCustomerName, 5) : collect(),
+            'saved' => $this->addStep === 4 && $customer && $number
+                ? CustomerAccount::where('profile_id', $customer->id)->where('number', CustomerAccount::digits($number))
+                    ->whereIn('kind', \App\Services\Customers\CustomerBook::kindsFor($product))->first()
+                : null,
+            'twin' => $this->addStep === 4 && $number && is_numeric($this->addAmount) ? $book->recentSame($product, $number, (float) $this->addAmount) : null,
+            'numberLimit' => $this->addStep === 4 && $number && is_numeric($this->addAmount) && ($action = ServiceAction::with('product')->find((int) $this->addActionId))
+                ? (new \App\Services\Routing\AccountLimits())->customerWarning($action, $number, (float) $this->addAmount) : null,
+        ];
+    }
+
+    public function pickAddCustomer(int $id): void
+    {
+        $p = $this->customers()->findOrFail($id);
+        $this->addProfileId = $p->id;
+        $this->addCustomerName = $p->display_name;
+    }
+
+    public function clearAddCustomer(): void
+    {
+        $this->forgetAddCustomer();
+    }
+
+    public function addBack(): void
+    {
+        $this->resetValidation();
+        $this->addStep = max(1, $this->addStep - 1);
+    }
+
+    /** Enter key / form submit: next step, or save on the confirm step. */
+    public function submitAdd(TransactionService $transactions): void
+    {
+        $this->addStep < 4 ? $this->addNext() : $this->saveAdd($transactions);
+    }
+
+    public function saveAdd(TransactionService $transactions): void
+    {
+        abort_unless(auth()->user()->can('transaction.create'), 403);
+
+        // Re-check every step; jump back to the first one that fails.
+        foreach ([1, 2, 3] as $step) {
+            try {
+                $this->validateAddStep($step);
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                $this->addStep = $step;
+
+                throw $e;
+            }
+        }
+
+        $book = app(\App\Services\Customers\CustomerBook::class);
+        $product = $this->addProduct();
+        $walletId = ServiceAction::whereKey((int) $this->addActionId)->value('service_id');
+
+        // "Save this number": under the picked customer, or a new one by the typed name.
+        $newCustomer = $this->addSaveNumber && ! $this->addProfileId;
+        if ($newCustomer && trim($this->addCustomerName) === '') {
+            $this->addStep = 3;
+            $this->addError('addCustomerName', 'Whose number? Type the customer name to save it.');
+
+            return;
+        }
+        if ($newCustomer) {
+            abort_unless(auth()->user()->can('profile.create'), 403);
+        }
+
+        try {
+            // New customer, request and saved number: all or nothing.
+            $tx = \Illuminate\Support\Facades\DB::transaction(function () use ($transactions, $book, $product, $walletId, $newCustomer) {
+                $profileId = $this->addProfileId;
+                if ($newCustomer) {
+                    $own = $this->addSaveRelation === 'self' && CustomerAccount::kindFor($product) !== 'bill';
+                    $profileId = app(\App\Services\ProfileService::class)->create([
+                        'first_name' => trim($this->addCustomerName),
+                        'display_name' => trim($this->addCustomerName),
+                        'country_code' => '+880',
+                        'phone' => $own ? $this->addNumber : null,
+                        'status' => 'active',
+                    ], [\App\Models\ProfileType::where('slug', 'customer')->value('id') => []])->id;
+                }
+
+                $tx = $transactions->createRequest(($profileId ? ['profile_id' => $profileId] : []) + [
+                'service_action_id' => (int) $this->addActionId,
+                'number' => $this->addNumber,
+                'contact_number' => $this->addContact,
+                'amount' => $this->addAmount,
+                'account_type' => $this->addAccountType ?: null,
+                'customer_name' => $this->addCustomerName,
+                'note' => $this->addNote,
+                ], auth()->user(), 'admin');
+
+                if ($this->addSaveNumber && $profileId && ($profile = \App\Models\Profile::find($profileId))) {
+                    $book->remember($profile, $product, $walletId, $this->addNumber, $this->addAccountType ?: null, $this->addSaveRelation, $this->addSaveLabel);
+                }
+
+                return $tx;
+            });
+        } catch (TransactionException $e) {
+            $this->fail('addNumber', $e);
+
+            return;
+        }
+
+        if ($this->addSendNow && auth()->user()->can('transaction.manage')) {
+            try {
+                $tx = $transactions->send($tx, auth()->user(), $this->addPin, $this->addPayment, $this->chargedValue($this->addCharged, 'addPin'));
+            } catch (TransactionException $e) {
+                // Saved as "new" — staff can send it from the list.
+                $this->addModal = false;
+                $this->tab = 'new';
+                $this->dispatch('toast', ['type' => 'warning', 'message' => "Saved {$tx->reference} as new, not sent: " . $e->getMessage()]);
+
+                return;
+            }
+        }
+
+        $this->addModal = false;
+        $this->tab = $tx->status === Transaction::REQUESTED ? 'new' : 'active';
+        $this->dispatch('toast', ['type' => 'success', 'message' => "{$tx->reference} · " . Transaction::statusLabel($tx->status)]);
+    }
+
+    // ── PIN-protected actions ───────────────────────────────────────────
+
+    public function openAction(int $id, string $type): void
+    {
+        $this->manage();
+        abort_unless(in_array($type, ['send', 'settle', 'paid', 'cancel', 'resolve', 'retry', 'verify', 'fake', 'done', 'fee'], true), 404);
+
+        $this->resetValidation();
+        $this->reset(['actPin', 'actNote']);
+        $this->actId = Transaction::visible()->findOrFail($id)->id;
+        $this->actType = $type;
+        $this->actPayment = 'paid';
+        $this->actStatus = 'successful';
+        $this->reset(['actProfileId', 'customerSearch', 'customerAdding', 'newCustomerName', 'newCustomerPhone']);
+
+        // Sending: the bill from the service's charge rules (staff can change it).
+        $this->reset(['actCharged', 'actAccountId', 'actTrx', 'actFee', 'actReference']);
+        $tx = Transaction::with(['product', 'action'])->visible()->find($id);
+        if (in_array($type, ['send', 'done', 'fee'], true)) {
+            $fee = $tx->fee !== null ? (float) $tx->fee : $tx->action?->expectedFee((float) $tx->amount);
+            $this->actFee = $fee !== null ? \App\Models\Product::amountText($fee) : '';
+        }
+        if (in_array($type, ['send', 'done'], true)) {
+            $this->actCharged = \App\Models\Product::amountText($tx->product?->chargeFor((float) $tx->amount) ?? (float) $tx->amount);
+            $this->actAccountId = (string) ($tx->preferred_account_id ?? '');
+        }
+        if ($type === 'settle') {
+            $this->actCharged = \App\Models\Product::amountText($tx->product?->payoutFor((float) $tx->amount) ?? (float) $tx->amount);
+        }
+
+        // The customer: already on it, else the one whose number this is (their own, mother's, meter …).
+        if (in_array($type, ['send', 'done', 'settle'], true)) {
+            $this->actProfileId = $tx->profile_id
+                ?? app(\App\Services\Customers\CustomerBook::class)->match($tx->customer_number, $tx->product, $tx->service_id)?->id
+                ?? $this->customerByNumber($tx->customer_number)?->id;
+            $this->newCustomerPhone = (string) $tx->customer_number;
+        }
+
+        $this->actModal = true;
+    }
+
+    // ── Customers (Master profiles of type "Customer") ──────────────────
+
+    protected function customers()
+    {
+        return \App\Models\Profile::ofType('customer')->active();
+    }
+
+    /** Match by the last 10 digits, whatever format the phone was saved in. */
+    protected function customerByNumber(?string $number): ?\App\Models\Profile
+    {
+        $digits = substr(preg_replace('/\D+/', '', (string) $number), -10);
+
+        return strlen($digits) === 10
+            // Phones may be saved as "01911-223344", "+880 1911 223344" … — compare digits only.
+            ? $this->customers()->where(fn ($q) => $q
+                ->whereRaw("REPLACE(REPLACE(REPLACE(COALESCE(phone, ''), '-', ''), ' ', ''), '+', '') LIKE ?", ["%{$digits}"])
+                ->orWhereRaw("REPLACE(REPLACE(REPLACE(COALESCE(alt_phone, ''), '-', ''), ' ', ''), '+', '') LIKE ?", ["%{$digits}"]))->first()
+            : null;
+    }
+
+    protected function pickingCustomer(): bool
+    {
+        return $this->editModal || ($this->actModal && in_array($this->actType, ['send', 'done', 'settle'], true));
+    }
+
+    public function pickCustomer(int $id): void
+    {
+        $this->actProfileId = $this->customers()->whereKey($id)->value('id');
+        $this->customerSearch = '';
+        $this->customerAdding = false;
+    }
+
+    public function clearCustomer(): void
+    {
+        $this->actProfileId = null;
+    }
+
+    public function saveCustomer(\App\Services\ProfileService $profiles): void
+    {
+        abort_unless(auth()->user()->can('profile.create'), 403);
+        $this->validate([
+            'newCustomerName' => 'required|string|max:100',
+            'newCustomerPhone' => ['required', 'string', 'max:20', 'regex:/^\+?[0-9 \-]{6,20}$/'],
+        ], [], ['newCustomerName' => 'name', 'newCustomerPhone' => 'phone']);
+
+        if ($existing = $this->customerByNumber($this->newCustomerPhone)) {
+            $this->addError('newCustomerPhone', "{$existing->display_name} already has this number — picked them.");
+            $this->pickCustomer($existing->id);
+
+            return;
+        }
+
+        $type = \App\Models\ProfileType::where('slug', 'customer')->firstOrFail();
+        $digits = preg_replace('/\D+/', '', $this->newCustomerPhone);
+        $profile = $profiles->create([
+            'first_name' => trim($this->newCustomerName),
+            'display_name' => trim($this->newCustomerName),
+            'country_code' => '+880',
+            'phone' => str_starts_with($digits, '880') ? '0' . substr($digits, 3) : $digits,
+            'status' => 'active',
+        ], [$type->id => []]);
+
+        activity('profiles')->causedBy(auth()->user())->performedOn($profile)->event('created')
+            ->log("Customer \"{$profile->display_name}\" added from POS");
+
+        $this->pickCustomer($profile->id);
+        $this->reset(['newCustomerName']);
+    }
+
+    public function confirmAction(TransactionService $transactions): void
+    {
+        $this->manage();
+        $this->resetValidation();
+        $tx = Transaction::visible()->findOrFail($this->actId);
+        $user = auth()->user();
+
+        try {
+            $tx = match ($this->actType) {
+                'send' => $transactions->send($tx, $user, $this->actPin, $this->actPayment, $this->chargedValue($this->actCharged, 'actPin'), $this->chargedValue($this->actFee, 'actPin'), $this->actProfileId ?? 0, $this->actReference),
+                'fee' => $transactions->setFee($tx, (float) ($this->chargedValue($this->actFee, 'actPin') ?? throw new TransactionException('Enter the fee (0 if free).')), $user, $this->actPin, $this->actNote),
+                'settle' => $transactions->settle($tx, $user, $this->actPin, $this->actProfileId ?? 0, $this->chargedValue($this->actCharged, 'actPin')),
+                'done' => $transactions->markDoneByHand($tx, $user, $this->actPin, $this->actPayment, $this->chargedValue($this->actCharged, 'actPin'),
+                    $this->actAccountId !== '' ? (int) $this->actAccountId : null, $this->actTrx, $this->chargedValue($this->actFee, 'actPin'), $this->actProfileId ?? 0),
+                'paid' => $transactions->markPaid($tx, $user, $this->actPin),
+                'cancel' => $transactions->cancel($tx, $user, $this->actPin, $this->actNote),
+                'resolve' => $transactions->resolve($tx, $user, $this->actPin, $this->actStatus, $this->actNote),
+                'retry' => $transactions->retry($tx, $user, $this->actPin),
+                'verify' => $transactions->verifyCashOut($tx, $user, $this->actPin),
+                'fake' => $transactions->rejectCashOut($tx, $user, $this->actPin, $this->actNote),
+            };
+        } catch (TransactionException $e) {
+            $this->fail('actPin', $e);
+
+            return;
+        }
+
+        $this->reset(['actModal', 'actPin', 'actNote', 'actProfileId', 'customerSearch', 'customerAdding']);
+        $this->dispatch('toast', ['type' => 'success', 'message' => "{$tx->reference} · " . Transaction::statusLabel($tx->status)]);
+    }
+
+    /** Send box → "Done on the wallet app" (no phone; the customer paid the same). */
+    public function switchToDone(): void
+    {
+        $this->actType = 'done';
+        $this->resetValidation();
+    }
+
+    // ── No SMS: money in / balance by hand ──────────────────────────────
+
+    public function openMoneyIn(?int $accountId = null): void
+    {
+        $this->manage();
+        $this->resetValidation();
+        $this->reset(['miAmount', 'miNumber', 'miTrx', 'miNote', 'miPin']);
+        $this->miAccountId = (string) ($accountId ?? $this->balances()->first()?->id ?? '');
+        $this->drawer = '';
+        $this->miModal = true;
+    }
+
+    public function saveMoneyIn(TransactionService $transactions): void
+    {
+        $this->manage();
+        $this->resetValidation();
+        $account = AgentSimService::with('sim')->find((int) $this->miAccountId);
+        if (! $account) {
+            $this->addError('miPin', 'Choose the account the money came to.');
+
+            return;
+        }
+
+        try {
+            $tx = $transactions->createManualMoneyIn($account, [
+                'amount' => str_replace([',', '৳'], '', $this->miAmount), 'number' => $this->miNumber, 'trx_id' => $this->miTrx, 'note' => $this->miNote,
+            ], auth()->user(), $this->miPin);
+        } catch (TransactionException $e) {
+            $this->fail('miPin', $e);
+
+            return;
+        }
+
+        $this->reset(['miModal', 'miPin']);
+        $this->dispatch('toast', ['type' => 'success', 'message' => "{$tx->reference} added · settle it when you give the cash"]);
+    }
+
+    public function openBalance(int $accountId): void
+    {
+        $this->manage();
+        $account = AgentSimService::findOrFail($accountId);
+        $this->resetValidation();
+        $this->balAccountId = $account->id;
+        $this->balValue = $account->balance !== null ? \App\Models\Product::amountText((float) $account->balance) : '';
+        $this->balPin = '';
+        $this->balModal = true;
+    }
+
+    public function saveBalance(TransactionService $transactions): void
+    {
+        $this->manage();
+        $this->resetValidation();
+        $value = str_replace([',', '৳', ' '], '', $this->balValue);
+        if (! is_numeric($value)) {
+            $this->addError('balPin', 'Enter the balance.');
+
+            return;
+        }
+
+        try {
+            $transactions->setBalanceByHand(AgentSimService::with('service')->findOrFail($this->balAccountId), (float) $value, auth()->user(), $this->balPin);
+        } catch (TransactionException $e) {
+            $this->fail('balPin', $e);
+
+            return;
+        }
+
+        $this->reset(['balModal', 'balPin']);
+        $this->dispatch('toast', ['type' => 'success', 'message' => 'Balance saved']);
+    }
+
+    /** Today's profit: service charges + commission − fees the wallets took. */
+    protected function profitToday(): array
+    {
+        $today = now()->startOfDay();
+        $rows = Transaction::query()->inShop()
+            ->where(fn ($q) => $q
+                ->where(fn ($r) => $r->where('kind', Transaction::KIND_REQUEST)->where('status', Transaction::SUCCESSFUL)->where('completed_at', '>=', $today))
+                ->orWhere(fn ($c) => $c->where('kind', Transaction::KIND_CASH_OUT)->where('status', '!=', Transaction::CANCELLED)
+                    ->where(fn ($t) => $t->where('created_at', '>=', $today)->orWhere('settled_at', '>=', $today))))
+            ->get(['id', 'kind', 'direction', 'status', 'amount', 'charged', 'commission', 'fee']);
+
+        $charges = round($rows->sum(fn ($t) => (float) $t->serviceCharge()), 2);
+        $commission = round($rows->sum(fn ($t) => (float) $t->commission), 2);
+        $fees = round($rows->sum(fn ($t) => (float) $t->fee), 2);
+
+        return ['charges' => $charges, 'commission' => $commission, 'fees' => $fees, 'profit' => round($charges + $commission - $fees, 2)];
+    }
+
+    /** "200" → 200.0; blank → null (charge rules decide). */
+    protected function chargedValue(string $text, string $field): ?float
+    {
+        $text = trim(str_replace([',', '৳'], '', $text));
+        if ($text === '') {
+            return null;
+        }
+        if (! is_numeric($text)) {
+            throw new TransactionException('Customer paid: enter an amount.');
+        }
+
+        return (float) $text;
+    }
+
+    // ── Edit request ────────────────────────────────────────────────────
+
+    public function openEdit(int $id): void
+    {
+        $this->manage();
+        $tx = Transaction::visible()->findOrFail($id);
+        if (! TransactionService::editable($tx)) {
+            $this->dispatch('toast', ['type' => 'error', 'message' => 'A phone already has it — it can no longer be changed.']);
+
+            return;
+        }
+
+        $this->resetValidation();
+        $this->editId = $tx->id;
+        $this->editActionId = (string) $tx->service_action_id;
+        $this->editNumber = (string) $tx->customer_number;
+        $this->editContact = (string) $tx->contact_number;
+        $this->editAmount = rtrim(rtrim(number_format((float) $tx->amount, 2, '.', ''), '0'), '.');
+        $this->editAccountType = (string) $tx->account_type;
+        $this->editCustomerName = (string) $tx->customer_name;
+        $this->editNote = (string) $tx->note;
+        $this->editAccountId = (string) $tx->preferred_account_id;
+        $this->editPin = '';
+        $this->reset(['customerSearch', 'customerAdding', 'newCustomerName']);
+        $this->actProfileId = $tx->profile_id;
+        $this->newCustomerPhone = (string) $tx->customer_number;
+        $this->detailId = null;
+        $this->editModal = true;
+    }
+
+    /** Another service picked: its default account type; the chosen SIM must be of its wallet. */
+    public function updatedEditActionId(): void
+    {
+        $action = ServiceAction::with('product')->find((int) $this->editActionId);
+        $types = $action?->product?->accountTypeOptions() ?? [];
+        if (! array_key_exists($this->editAccountType, $types)) {
+            $this->editAccountType = (string) $action?->product?->defaultAccountType();
+        }
+        if ($this->editAccountId !== '' && AgentSimService::whereKey((int) $this->editAccountId)->value('service_id') !== $action?->service_id) {
+            $this->editAccountId = '';
+        }
+    }
+
+    public function saveEdit(TransactionService $transactions): void
+    {
+        $this->manage();
+        $this->resetValidation();
+        $tx = Transaction::visible()->findOrFail($this->editId);
+
+        try {
+            $tx = $transactions->updateRequest($tx, [
+                'service_action_id' => (int) $this->editActionId,
+                'number' => $this->editNumber,
+                'contact_number' => $this->editContact,
+                'amount' => $this->editAmount,
+                'account_type' => $this->editAccountType ?: null,
+                'customer_name' => $this->editCustomerName,
+                'note' => $this->editNote,
+                'preferred_account_id' => $this->editAccountId !== '' ? (int) $this->editAccountId : null,
+                'profile_id' => $this->actProfileId,
+            ], auth()->user(), $this->editPin);
+            if ($tx->status === Transaction::PENDING) {
+                $tx = $transactions->dispatch($tx);   // waiting for a phone: try right away with the new details
+            }
+        } catch (TransactionException $e) {
+            $this->fail('editPin', $e);
+
+            return;
+        }
+
+        $this->reset(['editModal', 'editId', 'editPin', 'actProfileId', 'customerSearch', 'customerAdding']);
+        $this->dispatch('toast', ['type' => 'success', 'message' => "{$tx->reference} updated"]);
+    }
+
+    /** For the edit form: the services and, for the picked one, which SIMs could run it. */
+    protected function editData(): array
+    {
+        if (! $this->editModal || ! $this->editId) {
+            return [];
+        }
+        $tx = Transaction::visible()->find($this->editId);
+        $action = ServiceAction::with(['product', 'service'])->find((int) $this->editActionId);
+
+        $accounts = collect();
+        if ($action?->product) {
+            $c = app(\App\Services\Routing\ServiceRouter::class)->candidates($action->product, (float) $this->editAmount ?: 0, null, $action->id);
+            $accounts = $c['ready']->map(fn ($r) => $r + ['ok' => true])
+                ->concat($c['blocked']->map(fn ($r) => $r + ['ok' => false]))
+                ->unique(fn ($r) => $r['account']->id)->values();
+        }
+
+        return [
+            'tx' => $tx,
+            'action' => $action,
+            'actions' => ServiceAction::query()->usable()->with(['service', 'product'])->get()
+                ->sortBy(fn ($a) => [$a->product?->name, $a->service?->name])->values(),
+            'accounts' => $accounts,
+        ];
+    }
+
+    // ── Details ─────────────────────────────────────────────────────────
+
+    public function openDetail(int $id): void
+    {
+        $this->detailId = Transaction::visible()->findOrFail($id)->id;
+    }
+
+    public function closeDetail(): void
+    {
+        $this->detailId = null;
+    }
+
+    // ── Action PIN ──────────────────────────────────────────────────────
+
+    public function savePin(ActionPin $pins): void
+    {
+        $this->validate([
+            'pinPassword' => 'required|string',
+            'pinNew' => ['required', 'regex:/^\d{4,6}$/', 'same:pinConfirm'],
+        ], ['pinNew.regex' => 'Use 4–6 digits.', 'pinNew.same' => 'The two PINs are not the same.'], ['pinPassword' => 'password', 'pinNew' => 'PIN']);
+
+        if (! Hash::check($this->pinPassword, auth()->user()->password)) {
+            $this->addError('pinPassword', 'Wrong password.');
+
+            return;
+        }
+
+        $pins->set(auth()->user(), $this->pinNew);
+        activity('transactions')->causedBy(auth()->user())->event('updated')->log('Action PIN changed');
+
+        $this->reset(['pinModal', 'pinPassword', 'pinNew', 'pinConfirm']);
+        $this->dispatch('toast', ['type' => 'success', 'message' => 'Action PIN saved']);
+    }
+
+    public function openDrawer(string $name): void
+    {
+        $this->drawer = in_array($name, ['cashout', 'sms', 'balance'], true) ? $name : '';
+    }
+
+    /** Today's wallet SMS (fake ones included), newest first. */
+    protected function walletSmsQuery()
+    {
+        return PhoneSms::query()
+            ->whereNotNull('outcome')->where('outcome', '!=', 'duplicate')
+            ->where('received_at', '>=', now()->startOfDay())
+            ->with(['agentDevice:id,nickname', 'smsRule:id,code'])
+            ->latest('received_at')->latest('id');
+    }
+
+    protected function drawerData(): array
+    {
+        return match ($this->drawer) {
+            'cashout' => [
+                'waiting' => $this->tabQuery('cashout')->with(['product', 'wallet', 'smsRule', 'phone:id,nickname'])->latest('id')->limit(200)->get(),
+                'closed' => Transaction::cashOuts()->inShop()->whereIn('status', [Transaction::SETTLED, Transaction::CANCELLED])
+                    ->where('updated_at', '>=', now()->startOfDay())->with(['wallet', 'profile'])->latest('updated_at')->limit(50)->get(),
+            ],
+            'sms' => ['sms' => $this->walletSmsQuery()
+                ->when($this->smsFilter === 'check', fn ($q) => $q->where(fn ($w) => $w->whereNotNull('flag')->orWhereIn('outcome', self::SMS_ATTENTION)))
+                ->when($this->smsFilter === 'fake', fn ($q) => $q->where(fn ($w) => $w->where('outcome', 'spoof')->orWhereIn('flag', ['suspicious', 'fake'])))
+                ->when($this->smsFilter === 'money', fn ($q) => $q->whereIn('outcome', ['money_in', 'confirmed']))
+                ->limit(200)->get()],
+            default => [],
+        };
+    }
+
+    /** Approved phones and whether each is connected right now. */
+    protected function phones()
+    {
+        $connected = app(\App\Services\Agents\PhoneConnections::class)->connectedIds();
+
+        return \App\Models\AgentDevice::query()
+            ->where('status', \App\Models\AgentDevice::APPROVED)
+            ->orderBy('nickname')
+            ->get(['id', 'nickname', 'last_seen_at'])
+            ->map(fn ($p) => ['id' => $p->id, 'name' => $p->nickname ?: "Phone #{$p->id}",
+                'online' => $connected !== null ? in_array($p->id, $connected, true) : $p->isOnline()]);
+    }
+
+    /** Every active wallet account on our SIMs, with its last known balance. */
+    protected function balances()
+    {
+        $limits = new \App\Services\Routing\AccountLimits();
+
+        return AgentSimService::query()
+            ->where('is_active', true)
+            ->whereHas('service', fn ($q) => $q->where('is_active', true))
+            ->with(['service', 'sim.agentDevice:id,nickname'])
+            ->get()
+            ->sortBy(fn ($a) => [$a->service?->sort_order ?? 0, $a->service?->name, $a->id])
+            ->values()
+            // What the wallet's limits leave on each (send money 50,000/day …).
+            ->each(fn (AgentSimService $a) => $a->setRelation('limitRows', collect($limits->summary($a))));
+    }
+
+    // ── Render ──────────────────────────────────────────────────────────
+
+    protected function tabQuery(string $tab)
+    {
+        return Shops::scopeShared(match ($tab) {   // + cash outs no shop has settled yet
+            'new' => Transaction::requests()->where('status', Transaction::REQUESTED),
+            'active' => Transaction::requests()->whereIn('status', Transaction::ACTIVE),
+            'review' => Transaction::requests()->where('status', Transaction::REVIEW),
+            'cashout' => Transaction::cashOuts()->where('status', Transaction::UNSETTLED),
+            'due' => Transaction::requests()->where('payment_status', Transaction::PAY_DUE),
+            default => Transaction::whereIn('status', [...Transaction::FINAL])->where('updated_at', '>=', now()->startOfDay()),
+        });
+    }
+
+    public function render(): mixed
+    {
+        $counts = collect(self::TABS)->mapWithKeys(fn ($t) => [$t => $this->tabQuery($t)->count()]);
+
+        if ($this->lastNewCount >= 0 && $counts['new'] > $this->lastNewCount) {
+            $this->dispatch('pos-new-request');
+        }
+        $this->lastNewCount = $counts['new'];
+
+        if ($this->lastCashOutCount >= 0 && $counts['cashout'] > $this->lastCashOutCount) {
+            $this->dispatch('pos-new-cashout');
+        }
+        $this->lastCashOutCount = $counts['cashout'];
+
+        $walletSms = $this->walletSmsQuery()->limit(20)->get();
+        $newestSms = (int) ($walletSms->max('id') ?? 0);
+        if ($this->lastSmsId >= 0 && $newestSms > $this->lastSmsId) {
+            $fresh = $walletSms->where('id', '>', $this->lastSmsId);
+            $this->dispatch('pos-new-sms',
+                attention: $fresh->whereIn('outcome', self::SMS_ATTENTION)->isNotEmpty() || $fresh->whereNotNull('flag')->isNotEmpty(),
+                fake: $fresh->where('outcome', 'spoof')->isNotEmpty() || $fresh->where('flag', 'suspicious')->isNotEmpty());
+        }
+        $this->lastSmsId = $newestSms;
+
+        $search = trim($this->search);
+        $rows = $this->tabQuery($this->tab)
+            ->with(['product', 'wallet', 'phone:id,nickname', 'creator:id,name'])
+            ->when($search !== '', fn ($q) => $q->where(fn ($s) => $s
+                ->where('customer_number', 'like', "%{$search}%")
+                ->orWhere('reference', 'like', "%{$search}%")
+                ->orWhere('trx_id', 'like', "%{$search}%")
+                ->orWhere('customer_name', 'like', "%{$search}%")))
+            ->orderBy($this->tab === 'done' ? 'updated_at' : 'id', $this->tab === 'new' || $this->tab === 'active' ? 'asc' : 'desc')
+            ->limit(100)
+            ->get();
+
+        $today = now()->startOfDay();
+
+        return view('livewire.admin.transactions.pos', [
+            'counts' => $counts,
+            'rows' => $rows,
+            'stats' => [
+                'sold' => (float) Transaction::requests()->inShop()->where('status', Transaction::SUCCESSFUL)->where('completed_at', '>=', $today)->sum('amount'),
+                'received' => (float) Transaction::cashOuts()->inShop()->where('created_at', '>=', $today)->sum('amount'),
+                'due' => (float) Transaction::requests()->inShop()->where('payment_status', Transaction::PAY_DUE)->whereNotIn('status', [Transaction::FAILED, Transaction::CANCELLED])
+                    ->sum(\Illuminate\Support\Facades\DB::raw('COALESCE(charged, amount)')),
+                'unsettled' => (float) Transaction::cashOuts()->inShop()->where('status', Transaction::UNSETTLED)->sum('amount'),
+            ] + $this->profitToday(),
+            'phones' => $this->phones(),
+            'shop' => ($shop = Shops::current()),
+            'cashInDrawer' => $shop && auth()->user()->can('cash.view') ? $shop->cashBalance() : null,
+            'allShops' => ! $shop && Shops::count() > 1,
+            'tiles' => ServiceAction::tiles('pos'),
+            'add' => $this->addData(),
+            'cashOuts' => $this->tabQuery('cashout')->with(['product', 'wallet', 'smsRule', 'phone:id,nickname'])->latest('id')->limit(30)->get(),
+            'balances' => $this->balances(),
+            'walletSms' => $walletSms,
+            'drawerData' => $this->drawerData(),
+            'edit' => $this->editData(),
+            'actAccounts' => $this->actModal && $this->actType === 'done' && $this->actId
+                ? AgentSimService::with(['sim.agentDevice'])->where('service_id', Transaction::whereKey($this->actId)->value('service_id'))->where('is_active', true)->get()
+                : collect(),
+            'balAccount' => $this->balModal && $this->balAccountId ? AgentSimService::with(['service', 'sim.agentDevice'])->find($this->balAccountId) : null,
+            'hasPin' => app(ActionPin::class)->isSet(auth()->user()),
+            'act' => ($act = $this->actId ? Transaction::with(['product', 'wallet', 'action.product'])->visible()->find($this->actId) : null),
+            'actNumberLimit' => $this->actModal && $act?->action && in_array($this->actType, ['send', 'done'], true)
+                ? (new \App\Services\Routing\AccountLimits())->customerWarning($act->action, $act->customer_number, (float) $act->amount) : null,
+            'actCustomer' => ($actCustomer = ($this->actModal || $this->editModal) && $this->actProfileId ? \App\Models\Profile::find($this->actProfileId) : null),
+            'actCustomerBalance' => $actCustomer ? app(\App\Services\Customers\CustomerBook::class)->balance($actCustomer) : 0.0,
+            'customerResults' => $this->pickingCustomer() && ! $this->customerAdding
+                ? (trim($this->customerSearch) !== ''
+                    ? app(\App\Services\Customers\CustomerBook::class)->search($this->customerSearch)
+                    : $this->customers()->orderBy('display_name')->limit(8)->get(['id', 'display_name', 'phone']))
+                : collect(),
+            'detail' => $this->detailId ? Transaction::with(['product', 'wallet', 'phone', 'creator', 'sender', 'profile', 'events.user'])->visible()->find($this->detailId) : null,
+        ])->layout('layouts.admin.admin');
+    }
+}
