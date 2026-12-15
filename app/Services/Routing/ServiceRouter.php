@@ -34,8 +34,10 @@ class ServiceRouter
     /**
      * @return array{ready: Collection<int, array>, blocked: Collection<int, array>}
      */
-    public function candidates(Product $product, float $amount, ?string $operator = null, ?int $actionId = null, ?int $accountId = null, ?string $accountType = null): array
+    /** @param  string|null  $toNumber  where the money goes: that account can't send to itself */
+    public function candidates(Product $product, float $amount, ?string $operator = null, ?int $actionId = null, ?int $accountId = null, ?string $accountType = null, ?string $toNumber = null): array
     {
+        $toTail = AgentSimService::numberTail($toNumber);
         $live = app(PhoneConnections::class)->connectedIds();
         $this->limits = new AccountLimits();
 
@@ -55,6 +57,10 @@ class ServiceRouter
                 // A request for a chosen action (the tile) isn't re-judged by operator:
                 // the operator came from that tile, and prefixes lie after number porting.
                 $row = $this->evaluate($product, $action, $account, $amount, $actionId ? null : $operator, $live, $actionId !== null, $accountType);
+                // Own transfer: the SIM it goes to can't be the one that sends it.
+                if ($toTail && in_array($toTail, [AgentSimService::numberTail($account->account_number), AgentSimService::numberTail($account->sim?->msisdn)], true)) {
+                    $row['reasons'][] = 'It is the number we send to';
+                }
                 $row['busy'] = (int) ($busy[$row['phone']?->id] ?? 0);
                 $rows->push($row);
             }
@@ -95,9 +101,9 @@ class ServiceRouter
     }
 
     /** The best ready account, or null. */
-    public function pick(Product $product, float $amount, ?string $operator = null, ?int $actionId = null, ?int $accountId = null, ?string $accountType = null): ?array
+    public function pick(Product $product, float $amount, ?string $operator = null, ?int $actionId = null, ?int $accountId = null, ?string $accountType = null, ?string $toNumber = null): ?array
     {
-        return $this->candidates($product, $amount, $operator, $actionId, $accountId, $accountType)['ready']->first();
+        return $this->candidates($product, $amount, $operator, $actionId, $accountId, $accountType, $toNumber)['ready']->first();
     }
 
     /** @param  array<int, int>|null  $live  connected phone ids (null = socket server down) */

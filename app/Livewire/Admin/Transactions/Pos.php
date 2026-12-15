@@ -77,6 +77,7 @@ class Pos extends Component
     public string $actPin = '';
     public string $actCharged = '';       // send / done: what the customer pays · settle: cash given
     public string $actAccountId = '';     // done by hand: which of our accounts did it
+    public string $actRunOn = '';         // send / send again: which SIM runs it ('' = Auto)
     public string $actTrx = '';           // done by hand: TrxID from the wallet app
     public string $actReference = '';     // send: the wallet's "Reference" (blank = script default, e.g. "1")
     public string $actFee = '';           // send / done / fee: what the wallet takes from us (0 = free offer)
@@ -494,7 +495,7 @@ class Pos extends Component
         $this->reset(['actProfileId', 'customerSearch', 'customerAdding', 'newCustomerName', 'newCustomerPhone']);
 
         // Sending: the bill from the service's charge rules (staff can change it).
-        $this->reset(['actCharged', 'actAccountId', 'actTrx', 'actFee', 'actReference']);
+        $this->reset(['actCharged', 'actAccountId', 'actTrx', 'actFee', 'actReference', 'actRunOn']);
         $tx = Transaction::with(['product', 'action'])->visible()->find($id);
         if (in_array($type, ['send', 'done', 'fee'], true)) {
             $fee = $tx->fee !== null ? (float) $tx->fee : $tx->action?->expectedFee((float) $tx->amount);
@@ -506,6 +507,9 @@ class Pos extends Component
         if (in_array($type, ['send', 'done'], true)) {
             $this->actCharged = \App\Models\Product::amountText($tx->product?->chargeFor((float) $tx->amount) ?? (float) $tx->amount);
             $this->actAccountId = (string) ($tx->preferred_account_id ?? '');
+        }
+        if (in_array($type, ['send', 'retry'], true)) {
+            $this->actRunOn = (string) ($tx->preferred_account_id ?? '');
         }
         if ($type === 'settle') {
             $this->actCharged = \App\Models\Product::amountText($tx->product?->payoutFor((float) $tx->amount) ?? (float) $tx->amount);
@@ -600,7 +604,7 @@ class Pos extends Component
 
         try {
             $tx = match ($this->actType) {
-                'send' => $transactions->send($tx, $user, $this->actPin, $this->actPayment, $this->chargedValue($this->actCharged, 'actPin'), $this->chargedValue($this->actFee, 'actPin'), $this->actProfileId ?? 0, $this->actReference),
+                'send' => $transactions->send($tx, $user, $this->actPin, $this->actPayment, $this->chargedValue($this->actCharged, 'actPin'), $this->chargedValue($this->actFee, 'actPin'), $this->actProfileId ?? 0, $this->actReference, $this->actRunOn),
                 'fee' => $transactions->setFee($tx, (float) ($this->chargedValue($this->actFee, 'actPin') ?? throw new TransactionException('Enter the fee (0 if free).')), $user, $this->actPin, $this->actNote),
                 'settle' => $transactions->settle($tx, $user, $this->actPin, $this->actProfileId ?? 0, $this->chargedValue($this->actCharged, 'actPin')),
                 'done' => $transactions->markDoneByHand($tx, $user, $this->actPin, $this->actPayment, $this->chargedValue($this->actCharged, 'actPin'),
@@ -608,7 +612,7 @@ class Pos extends Component
                 'paid' => $transactions->markPaid($tx, $user, $this->actPin),
                 'cancel' => $transactions->cancel($tx, $user, $this->actPin, $this->actNote),
                 'resolve' => $transactions->resolve($tx, $user, $this->actPin, $this->actStatus, $this->actNote),
-                'retry' => $transactions->retry($tx, $user, $this->actPin),
+                'retry' => $transactions->retry($tx, $user, $this->actPin, $this->actRunOn),
                 'verify' => $transactions->verifyCashOut($tx, $user, $this->actPin),
                 'fake' => $transactions->rejectCashOut($tx, $user, $this->actPin, $this->actNote),
             };
@@ -807,6 +811,19 @@ class Pos extends Component
     }
 
     /** For the edit form: the services and, for the picked one, which SIMs could run it. */
+    /** Every SIM of the action's wallet, ready first, with why the others can't run it now. */
+    protected function simRows(ServiceAction $action, float $amount, ?string $toNumber, ?string $accountType = null)
+    {
+        if (! $action->product) {
+            return collect();
+        }
+        $c = app(\App\Services\Routing\ServiceRouter::class)->candidates($action->product, $amount, null, $action->id, null, $accountType, $toNumber);
+
+        return $c['ready']->map(fn ($r) => $r + ['ok' => true])
+            ->concat($c['blocked']->map(fn ($r) => $r + ['ok' => false]))
+            ->unique(fn ($r) => $r['account']->id)->values();
+    }
+
     protected function editData(): array
     {
         if (! $this->editModal || ! $this->editId) {
@@ -817,10 +834,7 @@ class Pos extends Component
 
         $accounts = collect();
         if ($action?->product) {
-            $c = app(\App\Services\Routing\ServiceRouter::class)->candidates($action->product, (float) $this->editAmount ?: 0, null, $action->id);
-            $accounts = $c['ready']->map(fn ($r) => $r + ['ok' => true])
-                ->concat($c['blocked']->map(fn ($r) => $r + ['ok' => false]))
-                ->unique(fn ($r) => $r['account']->id)->values();
+            $accounts = $this->simRows($action, (float) $this->editAmount ?: 0, $this->editNumber);
         }
 
         return [
@@ -1009,6 +1023,8 @@ class Pos extends Component
             'act' => ($act = $this->actId ? Transaction::with(['product', 'wallet', 'action.product'])->visible()->find($this->actId) : null),
             'actOwn' => $this->actModal && $act && in_array($this->actType, ['send', 'done'], true)
                 ? AgentSimService::ownByNumber($act->service_id, $act->customer_number)?->loadMissing('sim.agentDevice') : null,
+            'actSims' => $this->actModal && $act?->action && in_array($this->actType, ['send', 'retry'], true)
+                ? $this->simRows($act->action, (float) $act->amount, $act->customer_number, $act->account_type) : collect(),
             'actNumberLimit' => $this->actModal && $act?->action && in_array($this->actType, ['send', 'done'], true)
                 ? (new \App\Services\Routing\AccountLimits())->customerWarning($act->action, $act->customer_number, (float) $act->amount) : null,
             'actCustomer' => ($actCustomer = ($this->actModal || $this->editModal) && $this->actProfileId ? \App\Models\Profile::find($this->actProfileId) : null),

@@ -314,7 +314,7 @@
                 @forelse ($balances as $acc)
                     @php $stale = ! $acc->balance_updated_at || $acc->balance_updated_at->lt(now()->subHours(6)); @endphp
                     @php $full = $acc->limitRows->firstWhere('full', true); @endphp
-                    <div wire:key="cb-{{ $acc->id }}" class="relative bg-white flex items-center gap-2 px-3 py-2 min-w-0" title="{{ $acc->service?->name }} · {{ $acc->sim?->agentDevice?->nickname }}{{ $acc->sim?->slot ? ' · SIM ' . $acc->sim->slot : '' }}{{ $full ? ' · ' . $full['label'] . ' limit reached' : '' }}">
+                    <div wire:key="cb-{{ $acc->id }}" class="relative bg-white flex items-center gap-2 px-3 py-2 min-w-0" title="{{ $acc->service?->name }} · {{ $acc->sim?->agentDevice?->nickname }}{{ $acc->sim?->slot ? ' · SIM ' . $acc->sim->slot : '' }}{{ ($acc->account_number ?? $acc->sim?->msisdn) ? ' · ' . ($acc->account_number ?? $acc->sim?->msisdn) : '' }}{{ $full ? ' · ' . $full['label'] . ' limit reached' : '' }}">
                         @if ($full) <span class="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500" title="{{ $full['label'] }} limit reached"></span> @endif
                         @if ($acc->service?->logoUrl())
                             <img src="{{ $acc->service->logoUrl() }}" alt="" class="w-7 h-7 rounded-md object-contain shrink-0">
@@ -747,6 +747,9 @@
                         </div>
                         <p class="-mt-2 text-[11px] text-gray-400">What the wallet shows as Reference. Left blank, the script's default goes.</p>
                     @endif
+                    @if (in_array($actType, ['send', 'retry'], true) && ($actSims ?? collect())->isNotEmpty())
+                        @include('livewire.admin.transactions.partials.run-on', ['model' => 'actRunOn', 'selected' => $actRunOn, 'rows' => $actSims, 'walletName' => $act->wallet?->name])
+                    @endif
                     @if ($actNumberLimit ?? null)
                         <p class="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-700"><i class="bx bx-tachometer"></i> {{ $actNumberLimit }}</p>
                     @endif
@@ -886,38 +889,7 @@
                     @include('livewire.admin.transactions.partials.customer-picker', ['hint' => 'Wrong person? Change it — their khata moves with it.'])
 
                     {{-- Which of our SIMs runs it --}}
-                    <div>
-                        <label class="block text-xs font-medium text-gray-500 mb-1">Run on</label>
-                        <div class="space-y-1.5">
-                            <label class="flex items-center gap-2 rounded-lg border px-3 py-2 cursor-pointer {{ $editAccountId === '' ? 'border-indigo-500 bg-indigo-50' : 'border-gray-200' }}">
-                                <input wire:model.live="editAccountId" type="radio" value="" class="text-indigo-600">
-                                <span class="text-sm font-medium text-gray-700">Auto — best ready SIM</span>
-                            </label>
-                            @foreach ($edit['accounts'] as $row)
-                                @php $acc = $row['account']; @endphp
-                                <label wire:key="ea-{{ $acc->id }}" class="flex items-start gap-2 rounded-lg border px-3 py-2 cursor-pointer {{ (string) $acc->id === $editAccountId ? 'border-indigo-500 bg-indigo-50' : 'border-gray-200' }}">
-                                    <input wire:model.live="editAccountId" type="radio" value="{{ $acc->id }}" class="mt-0.5 text-indigo-600">
-                                    <span class="min-w-0 flex-1">
-                                        <span class="flex items-center gap-2 text-sm font-medium text-gray-800">
-                                            <span class="w-2 h-2 rounded-full {{ $row['ok'] ? 'bg-emerald-500' : 'bg-red-400' }}"></span>
-                                            <span class="truncate">{{ \App\Services\Transactions\TransactionService::accountLabel($acc) }}</span>
-                                            @if ($acc->account_kind) <span class="text-[11px] text-gray-400">{{ \App\Models\AgentSimService::KINDS[$acc->account_kind] ?? '' }}</span> @endif
-                                            <span class="ml-auto text-xs font-semibold text-gray-600">{{ $acc->balance !== null ? $tk($acc->balance) : '' }}</span>
-                                        </span>
-                                        @unless ($row['ok'])
-                                            <span class="block text-[11px] text-red-500">{{ implode(' · ', $row['reasons']) }}</span>
-                                        @endunless
-                                        @if (($row['busy'] ?? 0) > 0)
-                                            <span class="block text-[11px] text-amber-600">Phone busy: {{ $row['busy'] }} {{ \Illuminate\Support\Str::plural('job', $row['busy']) }} on it{{ $row['ok'] ? ' — Auto picks a free phone first; choosing this SIM waits in its line' : '' }}</span>
-                                        @endif
-                                    </span>
-                                </label>
-                            @endforeach
-                            @if ($edit['accounts']->isEmpty())
-                                <p class="text-xs text-amber-600">No SIM has a {{ $edit['action']?->service?->name }} account.</p>
-                            @endif
-                        </div>
-                    </div>
+                    @include('livewire.admin.transactions.partials.run-on', ['model' => 'editAccountId', 'selected' => $editAccountId, 'rows' => $edit['accounts'], 'walletName' => $edit['action']?->service?->name])
 
                     <div>
                         <label class="block text-xs font-medium text-gray-500 mb-1">Note (optional)</label>

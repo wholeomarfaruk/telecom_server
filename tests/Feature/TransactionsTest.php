@@ -1630,7 +1630,7 @@ class TransactionsTest extends TestCase
 
     public function test_send_to_our_own_sim_is_an_own_transfer_not_a_sale(): void
     {
-        $this->secondPhone();   // our other SIM: 01711000099
+        [, $account2] = $this->secondPhone(9000);   // our other SIM: 01711000099, the richest
         $drawer = fn () => round((float) \App\Models\CashEntry::sum('amount'), 2);
 
         // POS: the dialog knows it is our own SIM and asks for no payment.
@@ -1644,6 +1644,7 @@ class TransactionsTest extends TestCase
         $this->assertSame(Transaction::PAY_TRANSFER, $tx->payment_status);
         $this->assertNull($tx->charged);
         $this->assertNull($tx->profile_id);
+        $this->assertSame($this->bkash->id, $tx->agent_sim_service_id, 'never sent from the SIM it goes to');
         $this->service()->applyResult($this->phone, ['transaction' => $tx->reference, 'status' => 'successful', 'response' => 'Send Money successful', 'trx_id' => 'OWNSEND1']);
         $this->assertSame(0.0, $drawer(), 'not a sale: the drawer does not move');
 
@@ -1653,9 +1654,51 @@ class TransactionsTest extends TestCase
         $this->assertSame(Transaction::PAY_TRANSFER, $tx2->payment_status);
         $this->assertSame(0.0, $drawer());
 
+        // Staff can't choose the SIM it goes to.
+        $tx3 = $this->service()->createRequest(['service_action_id' => $this->cashIn->id, 'number' => '01711000099', 'amount' => 100], $this->admin);
+        try {
+            $this->service()->updateRequest($tx3, ['service_action_id' => $this->cashIn->id, 'number' => '01711000099', 'amount' => 100, 'preferred_account_id' => $account2->id], $this->admin);
+            $this->fail('chose the receiving SIM');
+        } catch (TransactionException $e) {
+            $this->assertStringContainsString('the number it goes to', $e->getMessage());
+        }
+
         // A customer's number can't be called an own transfer.
         $this->expectException(TransactionException::class);
         $this->service()->send($this->request(100), $this->admin, '1234', 'transfer');
+    }
+
+    public function test_send_and_send_again_choose_auto_or_a_sim(): void
+    {
+        [, $account2] = $this->secondPhone(9000);   // Auto would pick this one (most room)
+        $tx = $this->request(100);
+
+        Livewire::actingAs($this->admin)->test(Pos::class)
+            ->call('openAction', $tx->id, 'send')->assertSet('actRunOn', '')
+            ->assertSee('Run on')->assertSee('Auto — best ready SIM')
+            ->set('actRunOn', (string) $this->bkash->id)->set('actPin', '1234')->call('confirmAction')->assertHasNoErrors();
+        $tx->refresh();
+        $this->assertSame($this->bkash->id, $tx->preferred_account_id);
+        $this->assertSame($this->bkash->id, $tx->agent_sim_service_id, 'the chosen SIM');
+
+        $this->service()->applyResult($this->phone, ['transaction' => $tx->reference, 'status' => 'failed', 'response' => 'Network busy']);
+
+        // Send again: the last choice is shown, Auto can be picked now.
+        Livewire::actingAs($this->admin)->test(Pos::class)
+            ->call('openAction', $tx->id, 'retry')->assertSet('actRunOn', (string) $this->bkash->id)->assertSee('Run on')
+            ->set('actRunOn', '')->set('actPin', '1234')->call('confirmAction')->assertHasNoErrors();
+        $tx->refresh();
+        $this->assertNull($tx->preferred_account_id);
+        $this->assertSame($account2->id, $tx->agent_sim_service_id, 'Auto: the best ready SIM');
+        $this->assertTrue($tx->events->contains(fn ($e) => str_contains((string) $e->note, 'Run on:')));
+
+        // To our own SIM: that SIM shows why it can't, and can't be chosen.
+        $own = $this->service()->createRequest(['service_action_id' => $this->cashIn->id, 'number' => '01711000099', 'amount' => 100], $this->admin);
+        Livewire::actingAs($this->admin)->test(Pos::class)
+            ->call('openAction', $own->id, 'send')->assertSee('It is the number we send to')
+            ->set('actRunOn', (string) $account2->id)->set('actPin', '1234')->call('confirmAction')
+            ->assertHasErrors();
+        $this->assertSame(Transaction::REQUESTED, $own->fresh()->status);
     }
 
     public function test_old_sends_to_our_own_sims_leave_the_cash_drawer(): void

@@ -11,7 +11,7 @@
             @if ($acc->account_kind) <span class="text-[11px] font-normal text-gray-400">{{ \App\Models\AgentSimService::KINDS[$acc->account_kind] ?? $acc->account_kind }}</span> @endif
         </span>
         <span class="block text-[11px] text-gray-400 truncate">
-            {{ $acc->sim?->agentDevice?->nickname }}{{ $acc->sim?->slot ? ' · SIM ' . $acc->sim->slot : '' }}{{ $acc->account_number ? ' · ' . $acc->account_number : '' }}
+            {{ $acc->sim?->agentDevice?->nickname }}{{ $acc->sim?->slot ? ' · SIM ' . $acc->sim->slot : '' }}{{ ($acc->account_number ?? $acc->sim?->msisdn) ? ' · ' . ($acc->account_number ?? $acc->sim?->msisdn) : '' }}
         </span>
         @foreach ($acc->limitRows ?? [] as $l)
             <span class="block text-[11px] truncate {{ $l['full'] ? 'text-red-600 font-medium' : 'text-gray-500' }}"

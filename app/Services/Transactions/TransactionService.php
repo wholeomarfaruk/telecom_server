@@ -119,14 +119,8 @@ class TransactionService
             $fields['profile_id'] = $this->customerFor($data, $action->product, $action->service_id)?->id;
         }
 
-        $preferred = null;
-        if (! empty($data['preferred_account_id'])) {
-            $preferred = \App\Models\AgentSimService::find($data['preferred_account_id']);
-            if (! $preferred || $preferred->service_id !== $action->service_id) {
-                throw new TransactionException("That SIM has no {$action->service->name} account.");
-            }
-        }
-        $fields['preferred_account_id'] = $preferred?->id;
+        $fields['preferred_account_id'] = ! empty($data['preferred_account_id'])
+            ? $this->simFor((int) $data['preferred_account_id'], $action->service_id, $fields['customer_number'])->id : null;
 
         return DB::transaction(function () use ($tx, $fields, $by) {
             $fresh = Transaction::whereKey($tx->id)->lockForUpdate()->firstOrFail();
@@ -290,7 +284,8 @@ class TransactionService
      */
     /** @param  int|null  $profileId  the customer; null = keep as it is, 0 = none */
     /** @param  string|null  $reference  the wallet's "Reference" (bKash Send Money); empty = the script's default */
-    public function send(Transaction $tx, User $by, ?string $pin, string $payment, ?float $charged = null, ?float $fee = null, ?int $profileId = null, ?string $reference = null): Transaction
+    /** @param  string|null  $runOn  which SIM runs it: an account id, '' = Auto, null = keep as it is */
+    public function send(Transaction $tx, User $by, ?string $pin, string $payment, ?float $charged = null, ?float $fee = null, ?int $profileId = null, ?string $reference = null, ?string $runOn = null): Transaction
     {
         $reference = static::cleanReference($reference);
         $profile = $profileId ? (\App\Models\Profile::find($profileId) ?? throw new TransactionException('That customer is not found.')) : null;
@@ -299,6 +294,9 @@ class TransactionService
         }
         $this->pin->verify($by, $pin);
         [$payment, $own] = $this->paymentFor($tx, $payment);
+        if ($runOn !== null) {
+            $tx = $this->chooseSim($tx, $runOn, $by);
+        }
         if ($charged !== null && $charged < 0) {
             throw new TransactionException('Customer paid can\'t be below zero.');
         }
@@ -333,11 +331,11 @@ class TransactionService
             return $tx;
         }
 
-        $pick = $tx->product ? $this->router->pick($tx->product, (float) $tx->amount, $tx->operator, $tx->service_action_id, $tx->preferred_account_id, $tx->account_type) : null;
+        $pick = $tx->product ? $this->router->pick($tx->product, (float) $tx->amount, $tx->operator, $tx->service_action_id, $tx->preferred_account_id, $tx->account_type, $tx->customer_number) : null;
         if (! $pick) {
             $reason = 'Waiting for a ready phone / SIM (connected, enough balance, limit left).';
             if ($tx->product) {
-                $blocked = $this->router->candidates($tx->product, (float) $tx->amount, $tx->operator, $tx->service_action_id, $tx->preferred_account_id, $tx->account_type)['blocked'];
+                $blocked = $this->router->candidates($tx->product, (float) $tx->amount, $tx->operator, $tx->service_action_id, $tx->preferred_account_id, $tx->account_type, $tx->customer_number)['blocked'];
                 if ($tx->preferred_account_id) {
                     $why = $blocked->first()['reasons'] ?? [];
                     $reason = 'Waiting for the chosen SIM' . ($why ? ': ' . implode(', ', $why) : '') . '. Edit to change it.';
@@ -736,6 +734,42 @@ class TransactionService
     }
 
     /**
+     * Staff choose which SIM runs it (Send, Send again): an account id, or
+     * '' = Auto (the best ready SIM). Only while no phone has it.
+     */
+    public function chooseSim(Transaction $tx, string $runOn, ?User $by = null): Transaction
+    {
+        $tx = $tx->fresh();
+        if (! in_array($tx->status, [Transaction::REQUESTED, Transaction::FAILED, Transaction::REVIEW], true)
+            && ! ($tx->status === Transaction::PENDING && $tx->job_msg_id === null)) {
+            throw new TransactionException('A phone already has it — the SIM can no longer be changed.');
+        }
+        $id = $runOn === '' ? null : $this->simFor((int) $runOn, $tx->service_id, $tx->customer_number)->id;
+        if ($id === $tx->preferred_account_id) {
+            return $tx;
+        }
+        $label = fn (?int $accountId) => $accountId ? static::accountLabel(\App\Models\AgentSimService::with('sim.agentDevice')->find($accountId)) : 'Auto';
+        $this->event($tx, $tx->status, $tx->status, $by, 'Run on: ' . $label($tx->preferred_account_id) . ' → ' . $label($id));
+        $tx->update(['preferred_account_id' => $id]);
+
+        return $tx;
+    }
+
+    /** An account of this wallet that may send to this number (not the number itself). */
+    protected function simFor(int $accountId, ?int $walletId, ?string $toNumber): \App\Models\AgentSimService
+    {
+        $account = \App\Models\AgentSimService::with('service')->find($accountId);
+        if (! $account || $account->service_id !== $walletId) {
+            throw new TransactionException('That SIM has no ' . (\App\Models\Service::find($walletId)?->name ?? 'such') . ' account.');
+        }
+        if (\App\Models\AgentSimService::ownByNumber($walletId, $toNumber)?->id === $account->id) {
+            throw new TransactionException('That SIM is the number it goes to — choose another SIM.');
+        }
+
+        return $account;
+    }
+
+    /**
      * Paid / Due — or, when the number is one of our own SIMs of this wallet,
      * always "own transfer": balance moved between our SIMs is not a sale.
      *
@@ -1072,9 +1106,13 @@ class TransactionService
     }
 
     /** Send a "review" one again — staff checked the phone did NOT do it. */
-    public function retry(Transaction $tx, User $by, ?string $pin): Transaction
+    /** @param  string|null  $runOn  which SIM runs it now: an account id, '' = Auto, null = keep as it is */
+    public function retry(Transaction $tx, User $by, ?string $pin, ?string $runOn = null): Transaction
     {
         $this->pin->verify($by, $pin);
+        if ($runOn !== null) {
+            $tx = $this->chooseSim($tx, $runOn, $by);
+        }
 
         $tx = $this->transition($tx, [Transaction::REVIEW, Transaction::FAILED], Transaction::PENDING, $by, 'Sent again', [
             'job_msg_id' => null, 'agent_sim_service_id' => null, 'agent_device_id' => null, 'slot' => null,
