@@ -146,7 +146,7 @@ class SmsTransactions
         }
 
         $outcome = $from
-            ? $this->ownTransfer($sms, $parsed, $from, $account)
+            ? $this->ownTransfer($sms, $parsed, $from, $account, $rule, $ruleWallet)
             : $this->decide($sms, $parsed, $rule, $ruleWallet, $wallets, $account);
 
         // Seen before (same TrxID): nothing new — not its balance either, it is old.
@@ -260,12 +260,13 @@ class SmsTransactions
 
     /**
      * Money from one of our own SIMs: staff moved balance between our accounts
-     * (send money from SIM A to SIM B). No cash out: nobody is paid for it.
+     * (send money from SIM A to SIM B). It is recorded as money in, settled at
+     * once with no cash given: nobody is paid for it and the drawer doesn't move.
      * When our own send money for it is found (TrxID, else amount + both
      * numbers) the SMS is proven and its balance is the real one; without it,
      * a balance that doesn't add up is still not trusted.
      */
-    protected function ownTransfer(PhoneSms $sms, array $parsed, AgentSimService $from, ?AgentSimService $to): string
+    protected function ownTransfer(PhoneSms $sms, array $parsed, AgentSimService $from, ?AgentSimService $to, SmsRule $rule, Service $wallet): string
     {
         $seen = PhoneSms::where('outcome', 'own_transfer')->whereKeyNot($sms->id)
             ->where('agent_device_id', $sms->agent_device_id)->where('body', $sms->body)->exists();
@@ -276,11 +277,39 @@ class SmsTransactions
         $sent = $this->ownSend($parsed, $from, $to);
         $this->flagReason = $sent || ! $to ? null
             : $this->guard->balanceProblem($parsed['balance_before'] ?? null, $parsed['balance'], (float) $parsed['amount'], '+');
+
+        if (! $this->transactions->createOwnTransferIn($parsed, $to, $wallet->id, $sms->id, $sms->body, $rule, $from, $this->flagReason)) {
+            return 'duplicate';
+        }
         if ($sent) {
             $this->transactions->noteReceivedOnOwnSim($sent, $to, $parsed);
         }
 
         return 'own_transfer';
+    }
+
+    /**
+     * An SMS already marked "From our own SIM" that has no money-in row yet
+     * (caught before those rows were made): make it. Balances are left alone.
+     */
+    public function backfillOwnTransfer(PhoneSms $sms): ?Transaction
+    {
+        if (Transaction::where('phone_sms_id', $sms->id)->exists()) {
+            return null;
+        }
+        $wallets = $this->walletsFor($sms->sender);
+        [$rule, $wallet] = $this->ruleFor($wallets, $sms->body) ?? [null, null];
+        $parsed = $this->parser->parse($sms->body);
+        if (! $rule || ! $wallet || ! $parsed) {
+            return null;
+        }
+        $to = $this->accountFor(collect([$wallet]), $sms);
+        $from = $this->ownAccount($parsed['number'] ?? null, $wallet, $to);
+        if (! $from) {
+            return null;
+        }
+
+        return $this->transactions->createOwnTransferIn($parsed + ['balance_before' => null], $to, $wallet->id, $sms->id, $sms->body, $rule, $from, null, $sms->created_at);
     }
 
     /** Our account of this wallet that has this number (not the one it came in on). */

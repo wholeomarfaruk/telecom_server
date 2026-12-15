@@ -1580,63 +1580,84 @@ class TransactionsTest extends TestCase
         $this->assertSame(Transaction::SETTLED, $tx->fresh()->status);
     }
 
-    public function test_money_between_our_own_sims_is_not_a_cash_out(): void
+    public function test_money_between_our_own_sims_is_money_in_with_no_cash_given(): void
     {
         // Our SIM 01711000001 sends ৳100 to our other SIM 01711000099 (its stored balance is out of date).
         [$phone2, $account2] = $this->secondPhone(4000);
         $tx = $this->service()->createRequest(['service_action_id' => $this->cashIn->id, 'number' => '01711000099', 'amount' => 100,
             'preferred_account_id' => $this->bkash->id], $this->admin);
         $tx = $this->service()->send($tx, $this->admin, '1234', 'paid');
-        $this->service()->applyResult($this->phone, ['transaction' => $tx->reference, 'status' => 'successful', 'response' => 'Send Money successful', 'trx_id' => 'OWN1']);
+        $this->service()->applyResult($this->phone, ['transaction' => $tx->reference, 'status' => 'successful', 'response' => 'Send Money successful', 'trx_id' => 'OWNTRX1']);
+        $drawer = \App\Models\CashEntry::count();
 
         $received = fn (string $trx, float $amount, string $balance, string $from = '01711000001') => app(IncomingSms::class)->record($phone2, ['slot' => 1, 'from' => 'bKash',
             'received_at' => now()->timestamp,
             'body' => "You have received Tk {$amount}.00 from {$from}. Fee Tk 0.00. Balance Tk {$balance}. TrxID {$trx} at 16/12/2026 00:18"])['sms']->fresh();
 
-        $sms = $received('OWN1', 100, '1,068.63');
+        $sms = $received('OWNTRX1', 100, '1,068.63');
         $this->assertSame('own_transfer', $sms->outcome);
         $this->assertNull($sms->flag, 'our own send money proves it');
-        $this->assertSame(0, Transaction::cashOuts()->count(), 'nobody is paid for it');
+        $in = Transaction::cashOuts()->sole();
+        $this->assertSame(Transaction::SETTLED, $in->status, 'nothing to settle: nobody is paid');
+        $this->assertSame('+', $in->direction);
+        $this->assertSame('100.00', $in->amount);
+        $this->assertSame($account2->id, $in->agent_sim_service_id);
+        $this->assertSame('send_money_received', $in->product->code);
+        $this->assertNull($in->charged);
+        $this->assertNull($in->shop_id);
+        $this->assertStringContainsString('From our own SIM', $in->status_reason);
+        $this->assertSame($drawer, \App\Models\CashEntry::count(), 'the cash drawer does not move');
         $this->assertSame('1068.63', $account2->fresh()->balance, 'its balance is the real one');
         $this->assertStringContainsString('Received on our own SIM', $tx->fresh()->events->last()->note);
 
         // Seen again: nothing new.
-        $received('OWN1', 100, '1,068.63');
+        $received('OWNTRX1', 100, '1,068.63');
+        $this->assertSame(1, Transaction::cashOuts()->count());
         $this->assertSame(1, $tx->fresh()->events->filter(fn ($e) => str_contains((string) $e->note, 'own SIM'))->count());
 
-        // From our SIM but no send money of ours for it: still no cash out, but its balance is not trusted.
-        $sms = $received('OWN2', 5, '9,999.00');
+        // From our SIM but no send money of ours for it: recorded too, but its balance is not trusted.
+        $sms = $received('OWNTRX2', 5, '9,999.00');
         $this->assertSame('own_transfer', $sms->outcome);
         $this->assertSame('suspicious', $sms->flag);
-        $this->assertSame(0, Transaction::cashOuts()->count());
+        $this->assertSame(Transaction::SETTLED, Transaction::where('trx_id', 'OWNTRX2')->value('status'));
         $this->assertSame('1068.63', $account2->fresh()->balance);
+        $this->assertSame(0, Transaction::cashOuts()->where('status', Transaction::UNSETTLED)->count());
 
-        // A customer's number is still a cash out.
-        $received('CUST1', 100, '1,168.63', '01911000555');
-        $this->assertSame(1, Transaction::cashOuts()->count());
+        // A customer's number is still a cash out to settle.
+        $received('CUSTTRX1', 100, '1,168.63', '01911000555');
+        $this->assertSame(1, Transaction::cashOuts()->where('status', Transaction::UNSETTLED)->count());
     }
 
-    public function test_old_cash_outs_from_our_own_sims_are_closed(): void
+    public function test_old_rows_from_our_own_sims_become_settled_money_in(): void
     {
         [, $account2] = $this->secondPhone(4000);
         $this->bkashSms('bKash', 'You have received Tk 100.00 from 01711000099. Fee Tk 0.00. Balance Tk 1,100.00. TrxID OLDTRX1 at 16/12/2026 00:18');
         $this->bkashSms('bKash', 'Cash Out Tk 500.00 from 01911000222 successful. Fee Tk 0.00. Balance Tk 1,602.00. TrxID OLDTRX2 at 16/12/2026 00:19');
-        // Caught as cash outs, the way it was before our own numbers were known.
+        $late = $this->bkashSms('bKash', 'You have received Tk 50.00 from 01711000099. Fee Tk 0.00. Balance Tk 1,652.00. TrxID OLDTRX3 at 16/12/2026 00:58');
+        // The state before: the first two caught as cash outs, the last one marked but with no row.
         Transaction::query()->delete();
         \App\Models\PhoneSms::query()->update(['outcome' => null]);
-        foreach (\App\Models\PhoneSms::orderBy('id')->get() as $sms) {
+        foreach (\App\Models\PhoneSms::whereKeyNot($late->id)->orderBy('id')->get() as $sms) {
             $parsed = app(WalletSmsParser::class)->parse($sms->body) + ['balance_before' => 5000];
             $this->service()->createCashOut($parsed, $this->bkash, $this->bkash->service_id, $sms->id, $sms->body, null, 'Balance doesn\'t add up');
         }
+        \App\Models\PhoneSms::whereKey($late->id)->update(['outcome' => 'own_transfer']);
         $this->bkash->update(['balance' => 5000, 'balance_updated_at' => now()->subHour()]);
 
         (require database_path('migrations/2026_12_16_000001_close_cash_outs_from_our_own_sims.php'))->up();
+        $this->assertSame(Transaction::CANCELLED, Transaction::where('trx_id', 'OLDTRX1')->value('status'));
+        $this->assertSame('1100.00', $this->bkash->fresh()->balance);
+        (require database_path('migrations/2026_12_16_000002_record_money_in_from_our_own_sims.php'))->up();
 
         $own = Transaction::where('trx_id', 'OLDTRX1')->sole();
-        $this->assertSame(Transaction::CANCELLED, $own->status);
+        $this->assertSame(Transaction::SETTLED, $own->status);
+        $this->assertStringContainsString('no cash given', $own->status_reason);
         $this->assertSame('own_transfer', \App\Models\PhoneSms::find($own->phone_sms_id)->outcome);
         $this->assertSame(Transaction::UNSETTLED, Transaction::where('trx_id', 'OLDTRX2')->value('status'), 'a customer\'s stays');
-        $this->assertSame('1100.00', $this->bkash->fresh()->balance);
+        $backfilled = Transaction::where('trx_id', 'OLDTRX3')->sole();
+        $this->assertSame(Transaction::SETTLED, $backfilled->status);
+        $this->assertSame($late->id, $backfilled->phone_sms_id);
+        $this->assertSame('1100.00', $this->bkash->fresh()->balance, 'balances are left alone');
         $this->assertSame('4000.00', $account2->fresh()->balance);
     }
 

@@ -681,6 +681,57 @@ class TransactionService
         });
     }
 
+    /**
+     * Money that came in from another of our own SIMs (staff moved balance):
+     * a money-in row, settled at once with no cash given — no customer to pay,
+     * no shop, so the cash drawer doesn't move. Null when already recorded.
+     */
+    public function createOwnTransferIn(array $parsed, ?\App\Models\AgentSimService $account, int $walletId, int $phoneSmsId, string $body,
+        ?\App\Models\SmsRule $rule, \App\Models\AgentSimService $from, ?string $flagReason = null, ?\DateTimeInterface $at = null): ?Transaction
+    {
+        if (! empty($parsed['trx_id']) && Transaction::where('kind', Transaction::KIND_CASH_OUT)->where('trx_id', $parsed['trx_id'])->exists()) {
+            return null;   // same SMS seen before
+        }
+        [$commission, $fee] = Transaction::splitChange($parsed['balance_before'] ?? null, $parsed['balance'] ?? null, $parsed['amount'], '+',
+            $parsed['fee'] ?? null, $parsed['commission'] ?? null);
+        $note = 'From our own SIM ' . static::accountLabel($from->loadMissing('sim.agentDevice')) . ' — no cash given';
+        $at = $at ? \Illuminate\Support\Carbon::instance($at) : now();
+
+        return DB::transaction(function () use ($parsed, $account, $walletId, $phoneSmsId, $body, $rule, $flagReason, $commission, $fee, $note, $at) {
+            $sim = $account?->sim;
+            $tx = Transaction::create([
+                'reference' => $this->newReference(),
+                'kind' => Transaction::KIND_CASH_OUT,
+                'direction' => '+',
+                'status' => Transaction::SETTLED,
+                'status_reason' => mb_substr($note, 0, 250),
+                'service_id' => $walletId,
+                'customer_number' => $parsed['number'] ?? null,
+                'amount' => $parsed['amount'],
+                'agent_sim_service_id' => $account?->id,
+                'agent_device_id' => $sim?->agent_device_id,
+                'slot' => $sim?->slot,
+                'account_number' => $account?->account_number ?? $sim?->msisdn,
+                'trx_id' => $parsed['trx_id'] ?? null,
+                'balance_before' => $parsed['balance_before'] ?? null,
+                'balance_after' => $parsed['balance'] ?? null,
+                'commission' => $commission,
+                'fee' => $fee,
+                'sms_body' => mb_substr($body, 0, 2000),
+                'phone_sms_id' => $phoneSmsId,
+                'sms_rule_id' => $rule?->id,
+                'product_id' => $rule?->product_id,
+                'channel' => 'sms',
+                'flag_reason' => $flagReason ? mb_substr($flagReason, 0, 500) : null,
+                'settled_at' => $at,
+            ]);
+            $tx->forceFill(['created_at' => $at, 'updated_at' => $at])->saveQuietly();
+            $this->event($tx, null, Transaction::SETTLED, null, $note . ($flagReason ? " · CHECK: {$flagReason}" : ''));
+
+            return $tx;
+        });
+    }
+
     /** Our own send money arrived on another of our SIMs (its "received" SMS): noted on the request. */
     public function noteReceivedOnOwnSim(Transaction $tx, ?\App\Models\AgentSimService $to, array $parsed): void
     {
