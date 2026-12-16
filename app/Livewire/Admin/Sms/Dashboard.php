@@ -108,7 +108,7 @@ class Dashboard extends Component
 
         $active = SmsGatewayConfig::active();
 
-        $todayCount = SmsLog::whereDate('created_at', today())->count();
+        $todayCount = SmsLog::where('created_at', '>=', local_today())->count();
         $monthCount = SmsLog::whereBetween('created_at', [now()->startOfMonth(), now()->endOfMonth()])->count();
         $sentCount = SmsLog::whereIn('status', ['sent', 'delivered'])->count();
         $failedCount = SmsLog::where('status', 'failed')->count();

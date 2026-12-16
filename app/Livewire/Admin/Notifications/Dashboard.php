@@ -15,7 +15,7 @@ class Dashboard extends Component
         }
 
         $total = NotificationLog::count();
-        $sentToday = NotificationLog::whereDate('created_at', today())->count();
+        $sentToday = NotificationLog::where('created_at', '>=', local_today())->count();
         $pending = NotificationLog::where('status', 'pending')->count();
         $failed = NotificationLog::where('status', 'failed')->count();
 

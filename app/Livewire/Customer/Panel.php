@@ -195,7 +195,7 @@ class Panel extends Component
             'chosen' => $tiles->firstWhere('id', $this->actionId),
             // Today's last few only — this screen is shared.
             'mine' => Transaction::with(['product', 'wallet'])->where('created_by', auth()->id())
-                ->where('created_at', '>=', now()->startOfDay())->latest('id')->limit(10)->get(),
+                ->where('created_at', '>=', local_today())->latest('id')->limit(10)->get(),
         ])->layout('layouts.customer');
     }
 }

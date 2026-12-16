@@ -19,36 +19,36 @@
                 <i class="bx bx-search absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"></i>
                 <input wire:model.live.debounce.300ms="search" type="text" placeholder="Number, ref, TrxID, name…" class="{{ $field }} w-full pl-9 pr-3">
             </div>
-            <select wire:model.live="kind" class="{{ $field }} pl-2.5 pr-8">
+            <select wire:model.live="kind" class="{{ $field }} grow sm:grow-0 max-w-full pl-2.5 pr-8">
                 <option value="">In + out</option>
                 <option value="request">Requests (out)</option>
                 <option value="cash_out_received">Cash outs (in)</option>
             </select>
-            <select wire:model.live="status" class="{{ $field }} pl-2.5 pr-8">
+            <select wire:model.live="status" class="{{ $field }} grow sm:grow-0 max-w-full pl-2.5 pr-8">
                 <option value="">All statuses</option>
                 @foreach ($statuses as $s)
                     <option value="{{ $s }}">{{ \App\Models\Transaction::statusLabel($s) }}</option>
                 @endforeach
             </select>
-            <select wire:model.live="payment" class="{{ $field }} pl-2.5 pr-8">
+            <select wire:model.live="payment" class="{{ $field }} grow sm:grow-0 max-w-full pl-2.5 pr-8">
                 <option value="">Any payment</option>
                 @foreach (['unpaid', 'paid', 'due', 'refunded', 'transfer'] as $p)
                     <option value="{{ $p }}">{{ \App\Models\Transaction::paymentLabel($p) }}</option>
                 @endforeach
             </select>
-            <select wire:model.live="wallet" class="{{ $field }} pl-2.5 pr-8">
+            <select wire:model.live="wallet" class="{{ $field }} grow sm:grow-0 max-w-full pl-2.5 pr-8">
                 <option value="">All wallets</option>
                 @foreach ($wallets as $w)
                     <option value="{{ $w->id }}">{{ $w->name }}</option>
                 @endforeach
             </select>
-            <select wire:model.live="product" class="{{ $field }} pl-2.5 pr-8">
+            <select wire:model.live="product" class="{{ $field }} grow sm:grow-0 max-w-full pl-2.5 pr-8">
                 <option value="">All services</option>
                 @foreach ($products as $p)
                     <option value="{{ $p->id }}">{{ $p->name }}</option>
                 @endforeach
             </select>
-            <select wire:model.live="type" class="{{ $field }} pl-2.5 pr-8">
+            <select wire:model.live="type" class="{{ $field }} grow sm:grow-0 max-w-full pl-2.5 pr-8">
                 <option value="">All types</option>
                 @if ($actionTypes->isNotEmpty())
                     <optgroup label="Our requests (action)">
@@ -65,7 +65,7 @@
                     </optgroup>
                 @endif
             </select>
-            <select wire:model.live="channel" class="{{ $field }} pl-2.5 pr-8">
+            <select wire:model.live="channel" class="{{ $field }} grow sm:grow-0 max-w-full pl-2.5 pr-8">
                 <option value="">Any source</option>
                 <option value="admin">POS</option>
                 <option value="customer">Customer panel</option>

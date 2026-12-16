@@ -56,6 +56,18 @@ if (!function_exists('local_time')) {
     }
 }
 
+if (!function_exists('local_today')) {
+    /**
+     * Midnight of today in the site's timezone (Bangladesh), as a stored-time
+     * (UTC) Carbon, ready to compare with database columns: "today" starts at
+     * 12 AM local, not 12 AM UTC.
+     */
+    function local_today(): Carbon
+    {
+        return Carbon::now(site_timezone())->startOfDay()->setTimezone(config('app.timezone'));
+    }
+}
+
 if (!function_exists('active_languages')) {
     /**
      * All active languages, cached. Bust via Cache::forget('languages:active')

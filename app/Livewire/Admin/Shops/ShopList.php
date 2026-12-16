@@ -3,9 +3,9 @@
 namespace App\Livewire\Admin\Shops;
 
 use App\Models\Shop;
-use App\Models\Transaction;
 use App\Models\User;
 use App\Services\Shops\Shops;
+use App\Services\Shops\ShopStats;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Component;
@@ -118,45 +118,13 @@ class ShopList extends Component
         $this->dispatch('toast', ['type' => 'success', 'message' => "Staff of {$shop->name} saved"]);
     }
 
-    /** Today per shop: sales, cash out, profit, dues, drawer. */
-    protected function today(): array
-    {
-        $start = now(site_timezone())->startOfDay()->setTimezone(config('app.timezone'));
-        $rows = Transaction::query()
-            ->where(fn ($q) => $q
-                ->where(fn ($r) => $r->where('kind', Transaction::KIND_REQUEST)->where('status', Transaction::SUCCESSFUL)->where('completed_at', '>=', $start))
-                ->orWhere(fn ($c) => $c->where('kind', Transaction::KIND_CASH_OUT)->where('status', Transaction::SETTLED)->where('settled_at', '>=', $start)))
-            ->get(['id', 'shop_id', 'kind', 'direction', 'status', 'amount', 'charged', 'commission', 'fee'])
-            ->groupBy('shop_id');
-        $dues = Transaction::requests()->where('payment_status', Transaction::PAY_DUE)->whereNotIn('status', [Transaction::FAILED, Transaction::CANCELLED])
-            ->groupBy('shop_id')->selectRaw('shop_id, SUM(COALESCE(charged, amount)) as total')->pluck('total', 'shop_id');
-        $cash = DB::table('cash_entries')->groupBy('shop_id')->selectRaw('shop_id, SUM(amount) as total')->pluck('total', 'shop_id');
-
-        $out = [];
-        foreach (Shop::pluck('id') as $id) {
-            $tx = $rows->get($id, collect());
-            $req = $tx->where('kind', Transaction::KIND_REQUEST);
-            $co = $tx->where('kind', Transaction::KIND_CASH_OUT);
-            $out[$id] = [
-                'sold' => round((float) $req->sum('amount'), 2),
-                'soldCount' => $req->count(),
-                'cashOut' => round((float) $co->sum('amount'), 2),
-                'profit' => round($tx->sum(fn ($t) => (float) $t->profit()), 2),
-                'due' => round((float) ($dues[$id] ?? 0), 2),
-                'cash' => round((float) ($cash[$id] ?? 0), 2),
-            ];
-        }
-
-        return $out;
-    }
-
     public function render(): mixed
     {
         $search = trim($this->staffSearch);
 
         return view('livewire.admin.shops.shop-list', [
             'shops' => Shop::withCount('users')->with(['users:id,name'])->orderByDesc('is_default')->orderBy('name')->get(),
-            'today' => $this->today(),
+            'today' => ShopStats::today(),
             // Staff to choose from: people who can sign in to the admin panel.
             'people' => $this->staffModal
                 ? User::whereHas('panels')

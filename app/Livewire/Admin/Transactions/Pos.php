@@ -10,6 +10,7 @@ use App\Models\Transaction;
 use App\Services\Shops\Shops;
 use App\Services\Transactions\ActionPin;
 use App\Services\Transactions\TransactionException;
+use App\Services\Transactions\TodayStats;
 use App\Services\Transactions\TransactionService;
 use Illuminate\Support\Facades\Hash;
 use Livewire\Attributes\Url;
@@ -704,24 +705,6 @@ class Pos extends Component
         $this->dispatch('toast', ['type' => 'success', 'message' => 'Balance saved']);
     }
 
-    /** Today's profit: service charges + commission − fees the wallets took. */
-    protected function profitToday(): array
-    {
-        $today = now()->startOfDay();
-        $rows = Transaction::query()->inShop()
-            ->where(fn ($q) => $q
-                ->where(fn ($r) => $r->where('kind', Transaction::KIND_REQUEST)->where('status', Transaction::SUCCESSFUL)->where('completed_at', '>=', $today))
-                ->orWhere(fn ($c) => $c->where('kind', Transaction::KIND_CASH_OUT)->where('status', '!=', Transaction::CANCELLED)
-                    ->where(fn ($t) => $t->where('created_at', '>=', $today)->orWhere('settled_at', '>=', $today))))
-            ->get(['id', 'kind', 'direction', 'status', 'amount', 'charged', 'commission', 'fee']);
-
-        $charges = round($rows->sum(fn ($t) => (float) $t->serviceCharge()), 2);
-        $commission = round($rows->sum(fn ($t) => (float) $t->commission), 2);
-        $fees = round($rows->sum(fn ($t) => (float) $t->fee), 2);
-
-        return ['charges' => $charges, 'commission' => $commission, 'fees' => $fees, 'profit' => round($charges + $commission - $fees, 2)];
-    }
-
     /** "200" → 200.0; blank → null (charge rules decide). */
     protected function chargedValue(string $text, string $field): ?float
     {
@@ -890,7 +873,7 @@ class Pos extends Component
     {
         return PhoneSms::query()
             ->whereNotNull('outcome')->where('outcome', '!=', 'duplicate')
-            ->where('received_at', '>=', now()->startOfDay())
+            ->where('received_at', '>=', local_today())
             ->with(['agentDevice:id,nickname', 'smsRule:id,code'])
             ->latest('received_at')->latest('id');
     }
@@ -901,7 +884,7 @@ class Pos extends Component
             'cashout' => [
                 'waiting' => $this->tabQuery('cashout')->with(['product', 'wallet', 'smsRule', 'phone:id,nickname'])->latest('id')->limit(200)->get(),
                 'closed' => Transaction::cashOuts()->inShop()->whereIn('status', [Transaction::SETTLED, Transaction::CANCELLED])
-                    ->where('updated_at', '>=', now()->startOfDay())->with(['wallet', 'profile'])->latest('updated_at')->limit(50)->get(),
+                    ->where('updated_at', '>=', local_today())->with(['wallet', 'profile'])->latest('updated_at')->limit(50)->get(),
             ],
             'sms' => ['sms' => $this->walletSmsQuery()
                 ->when($this->smsFilter === 'check', fn ($q) => $q->where(fn ($w) => $w->whereNotNull('flag')->orWhereIn('outcome', self::SMS_ATTENTION)))
@@ -945,14 +928,7 @@ class Pos extends Component
 
     protected function tabQuery(string $tab)
     {
-        return Shops::scopeShared(match ($tab) {   // + cash outs no shop has settled yet
-            'new' => Transaction::requests()->where('status', Transaction::REQUESTED),
-            'active' => Transaction::requests()->whereIn('status', Transaction::ACTIVE),
-            'review' => Transaction::requests()->where('status', Transaction::REVIEW),
-            'cashout' => Transaction::cashOuts()->where('status', Transaction::UNSETTLED),
-            'due' => Transaction::requests()->where('payment_status', Transaction::PAY_DUE),
-            default => Transaction::whereIn('status', [...Transaction::FINAL])->where('updated_at', '>=', now()->startOfDay()),
-        });
+        return TodayStats::tab($tab);
     }
 
     public function render(): mixed
@@ -991,19 +967,10 @@ class Pos extends Component
             ->limit(100)
             ->get();
 
-        $today = now()->startOfDay();
-
         return view('livewire.admin.transactions.pos', [
             'counts' => $counts,
             'rows' => $rows,
-            'stats' => [
-                'sold' => (float) Transaction::requests()->inShop()->where('status', Transaction::SUCCESSFUL)->where('completed_at', '>=', $today)
-                    ->where(fn ($q) => $q->whereNull('payment_status')->orWhere('payment_status', '!=', Transaction::PAY_TRANSFER))->sum('amount'),
-                'received' => (float) Transaction::cashOuts()->inShop()->where('created_at', '>=', $today)->sum('amount'),
-                'due' => (float) Transaction::requests()->inShop()->where('payment_status', Transaction::PAY_DUE)->whereNotIn('status', [Transaction::FAILED, Transaction::CANCELLED])
-                    ->sum(\Illuminate\Support\Facades\DB::raw('COALESCE(charged, amount)')),
-                'unsettled' => (float) Transaction::cashOuts()->inShop()->where('status', Transaction::UNSETTLED)->sum('amount'),
-            ] + $this->profitToday(),
+            'stats' => TodayStats::summary(),
             'phones' => $this->phones(),
             'shop' => ($shop = Shops::current()),
             'cashInDrawer' => $shop && auth()->user()->can('cash.view') ? $shop->cashBalance() : null,

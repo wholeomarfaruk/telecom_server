@@ -46,7 +46,7 @@
                 </div>
             @endforeach
         </div>
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             {{-- The shop's cash drawer --}}
             @if ($allShops)
                 <span class="h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border border-amber-200 bg-amber-50 text-xs font-medium text-amber-700" title="Pick a shop at the top to add requests or settle">
@@ -60,17 +60,17 @@
             @endif
             {{-- Phones online --}}
             <a href="{{ route('admin.agents.index') }}" wire:navigate title="Phones"
-                class="h-10 inline-flex items-center gap-2 px-3 rounded-xl border border-gray-200 bg-white text-xs font-medium text-gray-600 hover:bg-gray-50">
-                <i class="bx bx-mobile-alt text-base text-gray-400"></i>
+                class="h-10 max-w-full min-w-0 overflow-hidden inline-flex items-center gap-2 px-3 rounded-xl border border-gray-200 bg-white text-xs font-medium text-gray-600 hover:bg-gray-50">
+                <i class="bx bx-mobile-alt text-base text-gray-400 shrink-0"></i>
                 @forelse ($phones->take(3) as $p)
-                    <span class="inline-flex items-center gap-1 max-w-[8rem]" title="{{ $p['name'] }} · {{ $p['online'] ? 'online' : 'offline' }}">
+                    <span class="inline-flex items-center gap-1 min-w-0 max-w-[8rem]" title="{{ $p['name'] }} · {{ $p['online'] ? 'online' : 'offline' }}">
                         <span class="w-2 h-2 rounded-full shrink-0 {{ $p['online'] ? 'bg-emerald-500' : 'bg-red-500 animate-pulse' }}"></span>
                         <span class="truncate">{{ $p['name'] }}</span>
                     </span>
                 @empty
                     <span class="text-amber-600">No phone</span>
                 @endforelse
-                @if ($phones->count() > 3) <span class="text-gray-400">+{{ $phones->count() - 3 }}</span> @endif
+                @if ($phones->count() > 3) <span class="text-gray-400 shrink-0">+{{ $phones->count() - 3 }}</span> @endif
             </a>
             <button type="button" @click="toggleSound()" :title="sound ? 'Sound on' : 'Sound off'"
                 class="w-10 h-10 inline-flex items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-500 hover:bg-gray-50">
@@ -114,7 +114,7 @@
     @endunless
 
     {{-- ── Work area: one screen on a laptop (each column scrolls inside) ── --}}
-    <div class="grid gap-3 xl:grid-cols-[minmax(0,1fr)_23rem] xl:h-[calc(100dvh-12.5rem)] xl:min-h-[30rem]">
+    <div class="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1fr)_23rem] xl:h-[calc(100dvh-12.5rem)] xl:min-h-[30rem]">
     <div class="flex flex-col min-h-0 gap-3">
         {{-- One tap: a service → Add request at the number step --}}
         @can('transaction.create')
@@ -160,9 +160,9 @@
         <div class="flex-1 min-h-0 overflow-y-auto divide-y divide-gray-100">
             @forelse ($rows as $tx)
                 <div wire:key="tx-{{ $tx->id }}" class="px-3 sm:px-4 py-2.5 hover:bg-gray-50/60 {{ $tx->needsCheck() ? 'bg-red-50/60' : '' }}">
-                    <div class="flex items-center gap-3">
+                    <div class="flex items-center gap-2 sm:gap-3">
                         {{-- What --}}
-                        <button type="button" wire:click="openDetail({{ $tx->id }})" class="flex items-center gap-3 min-w-0 flex-1 text-left">
+                        <button type="button" wire:click="openDetail({{ $tx->id }})" class="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 text-left">
                             @if ($tx->logoUrl())
                                 <img src="{{ $tx->logoUrl() }}" alt="" class="w-10 h-10 rounded-lg object-contain bg-white border border-gray-100 shrink-0">
                             @else
@@ -189,7 +189,7 @@
                         </div>
 
                         {{-- Amount + status --}}
-                        <div class="w-28 shrink-0 text-right">
+                        <div class="sm:w-28 shrink-0 text-right">
                             <span class="block text-base font-bold leading-tight {{ $tx->direction === '+' ? 'text-emerald-600' : 'text-gray-900' }}">{{ $tx->direction }}{{ $tk($tx->amount) }}</span>
                             @if ($tx->serviceCharge())
                                 <span class="block text-[11px] {{ $tx->serviceCharge() > 0 ? 'text-emerald-600' : 'text-red-500' }}" title="Customer paid {{ $tk($tx->charged) }}">paid {{ $tk($tx->charged) }}</span>
@@ -238,10 +238,10 @@
                     </div>
 
                     @if ($tx->needsCheck())
-                        <p class="mt-1 text-xs text-red-600 pl-[3.25rem]"><i class="bx bx-error"></i> <b>Don't pay yet.</b> {{ $tx->flag_reason }}. Check balance on the wallet (*247#).</p>
+                        <p class="mt-1 text-xs text-red-600 pl-12 sm:pl-[3.25rem]"><i class="bx bx-error"></i> <b>Don't pay yet.</b> {{ $tx->flag_reason }}. Check balance on the wallet (*247#).</p>
                     @endif
                     @if ($tx->status_reason && in_array($tx->status, ['pending', 'processing', 'review', 'failed', 'cancelled'], true))
-                        <p class="mt-1 text-xs {{ match ($tx->status) { 'pending' => 'text-gray-400', 'processing' => 'text-indigo-500', default => 'text-orange-600' } }} pl-[3.25rem]">
+                        <p class="mt-1 text-xs {{ match ($tx->status) { 'pending' => 'text-gray-400', 'processing' => 'text-indigo-500', default => 'text-orange-600' } }} pl-12 sm:pl-[3.25rem]">
                             @if ($tx->status === 'processing' && str_contains($tx->status_reason, 'running')) <i class="bx bx-loader-alt bx-spin"></i> @endif{{ $tx->status_reason }}
                         </p>
                     @endif

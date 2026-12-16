@@ -56,7 +56,7 @@
             </div>
 
             <select wire:model.live="number" title="Received on number"
-                class="{{ $field }} pl-2.5 pr-8 flex-1 sm:flex-none min-w-0 xl:max-w-[10rem] {{ $number !== '' ? $on : 'border-gray-300' }}">
+                class="{{ $field }} pl-2.5 pr-8 grow basis-32 sm:flex-none min-w-0 xl:max-w-[10rem] {{ $number !== '' ? $on : 'border-gray-300' }}">
                 <option value="">All numbers</option>
                 @foreach ($numbers as $n)
                     <option value="{{ $n->receiver }}">{{ $n->receiver }} ({{ $n->total }}{{ $n->unread ? ' · ' . $n->unread . ' new' : '' }})</option>
@@ -64,7 +64,7 @@
             </select>
 
             <select wire:model.live="sender"
-                class="{{ $field }} pl-2.5 pr-8 flex-1 sm:flex-none min-w-0 xl:max-w-[8.5rem] {{ $sender !== '' ? $on : 'border-gray-300' }}">
+                class="{{ $field }} pl-2.5 pr-8 grow basis-32 sm:flex-none min-w-0 xl:max-w-[8.5rem] {{ $sender !== '' ? $on : 'border-gray-300' }}">
                 <option value="">All senders</option>
                 @foreach ($senders as $s)
                     <option value="{{ $s }}">{{ $s }}</option>
@@ -72,7 +72,7 @@
             </select>
 
             <select wire:model.live="phone"
-                class="{{ $field }} pl-2.5 pr-8 flex-1 sm:flex-none min-w-0 xl:max-w-[8.5rem] {{ $phone !== '' ? $on : 'border-gray-300' }}">
+                class="{{ $field }} pl-2.5 pr-8 grow basis-32 sm:flex-none min-w-0 xl:max-w-[8.5rem] {{ $phone !== '' ? $on : 'border-gray-300' }}">
                 <option value="">All phones</option>
                 @foreach ($phones as $p)
                     <option value="{{ $p->id }}">{{ $p->nickname }}</option>
@@ -144,7 +144,7 @@
 
         {{-- ── Conversations ── --}}
         @else
-            <div class="grid md:grid-cols-[minmax(260px,340px)_1fr] min-h-[520px]">
+            <div class="grid grid-cols-1 md:grid-cols-[minmax(260px,340px)_1fr] min-h-[520px]">
 
                 {{-- List --}}
                 <div class="border-r border-gray-100 {{ $thread ? 'hidden md:block' : '' }}">

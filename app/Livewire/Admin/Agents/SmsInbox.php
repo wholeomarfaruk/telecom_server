@@ -127,7 +127,7 @@ class SmsInbox extends Component
             'phoneNames' => AgentDevice::pluck('nickname', 'id'),
             'stats' => [
                 'total' => PhoneSms::count(),
-                'today' => PhoneSms::where('received_at', '>=', now()->startOfDay())->count(),
+                'today' => PhoneSms::where('received_at', '>=', local_today())->count(),
                 'unread' => PhoneSms::whereNull('read_at')->count(),
             ],
             'messages' => null,

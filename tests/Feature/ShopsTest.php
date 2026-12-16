@@ -312,4 +312,79 @@ class ShopsTest extends TestCase
         $this->assertFalse($this->staff->can('service.manage'));
         $this->assertTrue($this->staff->can('transaction.manage'));
     }
+
+    public function test_dashboard_shows_the_staff_their_shop_and_the_owner_every_shop(): void
+    {
+        $mine = $this->request($this->staff, 500);      // Banani
+        $this->actingAs($this->owner);
+        Shops::choose($this->main->id);
+        $this->request($this->owner, 700);              // Main shop
+        // A sale done today in Banani.
+        $mine->forceFill(['status' => Transaction::SUCCESSFUL, 'completed_at' => now(), 'payment_status' => Transaction::PAY_PAID])->save();
+        $this->request($this->staff, 300);
+
+        // Staff: their shop only, no phone setup, no other shops.
+        Shops::flush();
+        Livewire::actingAs($this->staff)->test(\App\Livewire\Admin\Dashboard\Dashboard::class)
+            ->assertOk()
+            ->assertSee('Banani')
+            ->assertSee('Needs attention')
+            ->assertViewHas('queue', fn ($q) => $q['new'] === 1)
+            ->assertViewHas('today', fn ($t) => $t['sold'] === 500.0 && $t['soldCount'] === 1)
+            ->assertViewHas('week', fn ($w) => $w->count() === 7 && $w->last()['sold'] === 500.0 && $w->sum('count') === 1)
+            ->assertViewHas('cash', fn ($c) => $c !== null)
+            ->assertViewHas('pendingPhones', 0)
+            ->assertViewHas('shops', fn ($s) => $s->isEmpty())
+            ->assertDontSee('Shops today')
+            ->assertDontSee(route('admin.agents.index'));
+
+        // Owner on "All shops": both shops' work and the shop table.
+        Shops::flush();
+        $this->actingAs($this->owner);
+        Shops::choose(Shops::ALL);
+        Livewire::actingAs($this->owner)->test(\App\Livewire\Admin\Dashboard\Dashboard::class)
+            ->assertOk()
+            ->assertSee('All shops')
+            ->assertSee('Shops today')
+            ->assertViewHas('queue', fn ($q) => $q['new'] === 2)
+            ->assertViewHas('cash', null)
+            ->assertViewHas('shopToday', fn ($t) => $t[$this->banani->id]['sold'] === 500.0 && $t[$this->main->id]['sold'] === 0.0)
+            ->assertSee(route('admin.agents.index'));
+    }
+
+    public function test_dashboard_without_permissions_shows_only_a_welcome(): void
+    {
+        $user = User::factory()->create();
+        $user->panels()->attach(1);
+
+        Livewire::actingAs($user)->test(\App\Livewire\Admin\Dashboard\Dashboard::class)
+            ->assertOk()
+            ->assertSee('Welcome!')
+            ->assertDontSee('Needs attention')
+            ->assertViewHas('today', null)
+            ->assertViewHas('phones', null);
+    }
+
+    public function test_today_starts_at_midnight_bangladesh_time(): void
+    {
+        \App\Models\Setting::set('timezone', 'Asia/Dhaka', 'localization');
+        // 17 Dec 2026, 09:00 in Dhaka = 03:00 UTC (stored times are UTC).
+        $this->travelTo(\Carbon\Carbon::parse('2026-12-17 03:00', 'UTC'));
+        $this->assertSame('2026-12-16 18:00:00', local_today()->format('Y-m-d H:i:s'));   // 12 AM Dhaka in UTC
+
+        $early = $this->request($this->staff, 500);   // 12:30 AM Dhaka today (still "yesterday" in UTC)
+        $early->forceFill(['status' => Transaction::SUCCESSFUL, 'payment_status' => Transaction::PAY_PAID,
+            'completed_at' => \Carbon\Carbon::parse('2026-12-17 00:30', 'Asia/Dhaka')->utc()])->save();
+        $late = $this->request($this->staff, 200);    // 11:30 PM Dhaka yesterday
+        $late->forceFill(['status' => Transaction::SUCCESSFUL, 'payment_status' => Transaction::PAY_PAID,
+            'completed_at' => \Carbon\Carbon::parse('2026-12-16 23:30', 'Asia/Dhaka')->utc()])->save();
+
+        Shops::flush();
+        Livewire::actingAs($this->staff)->test(\App\Livewire\Admin\Dashboard\Dashboard::class)
+            ->assertViewHas('today', fn ($t) => $t['sold'] === 500.0)
+            ->assertViewHas('week', fn ($w) => $w->last()['day']->toDateString() === '2026-12-17' && $w->last()['sold'] === 500.0
+                && $w[5]['day']->toDateString() === '2026-12-16' && $w[5]['sold'] === 200.0);
+        Livewire::actingAs($this->staff)->test(Pos::class)
+            ->assertViewHas('stats', fn ($s) => $s['sold'] === 500.0);
+    }
 }

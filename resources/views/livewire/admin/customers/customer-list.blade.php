@@ -5,18 +5,18 @@
 @endphp
 <div x-data x-init="$store.pageName = { name: 'Customers', slug: 'customers' }">
 
-    <div class="grid grid-cols-3 gap-3 mb-5">
-        <button type="button" wire:click="$set('show', '')" class="text-left bg-white rounded-xl border px-4 py-3 {{ $show === '' ? 'border-indigo-400 ring-1 ring-indigo-400' : 'border-gray-200' }}">
+    <div class="grid grid-cols-3 gap-2 sm:gap-3 mb-5">
+        <button type="button" wire:click="$set('show', '')" class="min-w-0 text-left bg-white rounded-xl border px-3 sm:px-4 py-3 {{ $show === '' ? 'border-indigo-400 ring-1 ring-indigo-400' : 'border-gray-200' }}">
             <p class="text-xs text-gray-400">Customers</p>
-            <p class="text-lg font-semibold text-gray-800">{{ number_format($count) }}</p>
+            <p class="text-[15px] sm:text-lg font-semibold text-gray-800">{{ number_format($count) }}</p>
         </button>
-        <button type="button" wire:click="$set('show', 'owes')" class="text-left bg-white rounded-xl border px-4 py-3 {{ $show === 'owes' ? 'border-amber-400 ring-1 ring-amber-400' : 'border-gray-200' }}">
+        <button type="button" wire:click="$set('show', 'owes')" class="min-w-0 text-left bg-white rounded-xl border px-3 sm:px-4 py-3 {{ $show === 'owes' ? 'border-amber-400 ring-1 ring-amber-400' : 'border-gray-200' }}">
             <p class="text-xs text-gray-400">They owe us (baki)</p>
-            <p class="text-lg font-semibold text-amber-600">{{ $tk($owes) }}</p>
+            <p class="text-[15px] sm:text-lg font-semibold text-amber-600">{{ $tk($owes) }}</p>
         </button>
-        <button type="button" wire:click="$set('show', 'advance')" class="text-left bg-white rounded-xl border px-4 py-3 {{ $show === 'advance' ? 'border-emerald-400 ring-1 ring-emerald-400' : 'border-gray-200' }}">
+        <button type="button" wire:click="$set('show', 'advance')" class="min-w-0 text-left bg-white rounded-xl border px-3 sm:px-4 py-3 {{ $show === 'advance' ? 'border-emerald-400 ring-1 ring-emerald-400' : 'border-gray-200' }}">
             <p class="text-xs text-gray-400">We owe them (advance)</p>
-            <p class="text-lg font-semibold text-emerald-600">{{ $tk($advance) }}</p>
+            <p class="text-[15px] sm:text-lg font-semibold text-emerald-600">{{ $tk($advance) }}</p>
         </button>
     </div>
 
