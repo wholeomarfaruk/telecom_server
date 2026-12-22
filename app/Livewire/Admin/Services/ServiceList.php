@@ -363,11 +363,11 @@ class ServiceList extends Component
         $this->ruleOrder = $this->nextRuleOrder();
     }
 
-    /** Next free place before the catch-all confirm rules (100+). */
+    /** Next free place before the tail (90 "no money in it", 100+ catch-all confirm). */
     protected function nextRuleOrder(): int
     {
         return $this->actionsServiceId
-            ? ((int) \Illuminate\Support\Facades\DB::table('service_sms_rule')->where('service_id', $this->actionsServiceId)->where('sort_order', '<', 100)->max('sort_order')) + 10
+            ? min(89, ((int) \Illuminate\Support\Facades\DB::table('service_sms_rule')->where('service_id', $this->actionsServiceId)->where('sort_order', '<', 90)->max('sort_order')) + 10)
             : 10;
     }
 

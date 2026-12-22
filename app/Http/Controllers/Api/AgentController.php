@@ -164,6 +164,7 @@ class AgentController extends Controller
             'transaction' => 'required_without:msg_id|nullable|string|max:20',
             'state' => 'required|in:queued,running,done,unknown',
             'position' => 'nullable|integer|min:1|max:1000',
+            'note' => 'nullable|string|max:200',
         ]);
 
         $tx = $transactions->applyJobStatus($request->attributes->get('agent'), $data);

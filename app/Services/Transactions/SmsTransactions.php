@@ -24,6 +24,9 @@ use Throwable;
  *       confirm  → confirms the matching request: same wallet, same amount,
  *                  same customer number (when the SMS has one), still waiting;
  *                  limited to the rule's service when it has one
+ *       refund   → the operator gave our money back: that request failed.
+ *                  It goes to Check (same TrxID, else same amount + number);
+ *                  one already successful keeps its status but is flagged
  *       balance  → nothing more
  *       ignore   → nothing more
  *  4. the SMS remembers the rule and what happened (outcome), for the inbox.
@@ -39,6 +42,7 @@ class SmsTransactions
     public const OUTCOMES = [
         'money_in' => 'Money in entry',
         'confirmed' => 'Confirmed a request',
+        'refunded' => 'Refunded — request sent to Check',
         'balance' => 'Balance only',
         'ignored' => 'Ignored by rule',
         'duplicate' => 'Already caught',
@@ -118,6 +122,8 @@ class SmsTransactions
     protected function apply(PhoneSms $sms, Collection $wallets, ?SmsRule $rule, ?Service $ruleWallet): string
     {
         $parsed = $this->parser->parse($sms->body);
+        // A money figure to act on (a balance-only SMS just updates the balance).
+        $readable = $parsed !== null && $parsed['amount'] !== null;
 
         // The account on this SIM — of the wallet whose rule matched.
         $account = $this->accountFor($ruleWallet ? collect([$ruleWallet]) : $wallets, $sms);
@@ -130,11 +136,11 @@ class SmsTransactions
         }
 
         // Money from one of our own SIMs (balance moved between our accounts): not a cash out.
-        $from = $rule?->does === SmsRule::MONEY_IN && $parsed ? $this->ownAccount($parsed['number'] ?? null, $ruleWallet, $account) : null;
+        $from = $rule?->does === SmsRule::MONEY_IN && $readable ? $this->ownAccount($parsed['number'] ?? null, $ruleWallet, $account) : null;
 
         // Money in: the balance must add up and the SMS centre be a usual one
         // (a confirm is checked in confirm(), once we know it pays a request).
-        if ($rule?->does === SmsRule::MONEY_IN && $parsed && $account && ! $from) {
+        if ($rule?->does === SmsRule::MONEY_IN && $readable && $account && ! $from) {
             // Staff already added it by hand (and our balance with it): the SMS balance is the one we have.
             $handMade = $this->transactions->manualMatch($account, $ruleWallet->id, $parsed);
             // (only a commission may still come on top: the amount itself is in already)
@@ -181,7 +187,7 @@ class SmsTransactions
                 return 'balance';
 
             case SmsRule::MONEY_IN:
-                if (! $parsed) {
+                if (! $parsed || $parsed['amount'] === null) {
                     return 'unreadable';
                 }
                 if ($rule->needs_account && ! $account) {
@@ -191,11 +197,18 @@ class SmsTransactions
                 return $this->transactions->createCashOut($parsed, $account, $ruleWallet->id, $sms->id, $sms->body, $rule, $this->flagReason) ? 'money_in' : 'duplicate';
 
             case SmsRule::CONFIRM:
-                if (! $parsed) {
+                if (! $parsed || $parsed['amount'] === null) {
                     return 'unreadable';
                 }
 
                 return $this->confirm($sms, $parsed, $rule, $wallets, $account);
+
+            case SmsRule::REFUND:
+                if (! $parsed || $parsed['amount'] === null) {
+                    return 'unreadable';
+                }
+
+                return $this->refund($parsed, $rule, $wallets, $sms);
         }
 
         return 'no_rule';
@@ -215,12 +228,24 @@ class SmsTransactions
             ->orderBy('id')
             ->get();
 
-        if ($parsed['number']) {
-            $tail = substr($parsed['number'], -10);
-            $match = $candidates->first(fn (Transaction $t) => substr((string) $t->customer_number, -10) === $tail);
+        if (WalletSmsParser::numberFits($parsed, null) !== null) {
+            // Its number, in full or hidden ("016****2495", "0173XXXX903").
+            $match = $candidates->first(fn (Transaction $t) => WalletSmsParser::numberFits($parsed, $t->customer_number) === true);
         } else {
             // No number in the SMS (bill payments): only when it can't be anything else.
             $match = $candidates->count() === 1 ? $candidates->first() : null;
+        }
+
+        // Refused as a repeat ("Possible duplicate request", "… within 3 minutes …"): this SMS is
+        // most likely the earlier one's. A finished one that has no SMS yet takes it first, so the
+        // same money is never counted twice; else it confirms this one (the same request sent again).
+        if ($match && $match->isDuplicateNotice()) {
+            $done = $this->doneMatch($sms, $parsed, $rule, $wallets);
+            if ($done && $done->id !== $match->id) {
+                $this->transactions->attachSmsToDone($done, $parsed, $sms->id, $sms->body, $rule->id);
+
+                return 'confirmed';
+            }
         }
 
         if (! $match) {
@@ -256,6 +281,41 @@ class SmsTransactions
         } catch (TransactionException) {
             return 'no_match';   // it moved on meanwhile
         }
+    }
+
+    /**
+     * The operator refunded one of our requests ("credited back for failed
+     * transaction number R…"): it failed. Found by its TrxID, else by amount +
+     * number when only one fits (last 24 hours). Never marked failed here —
+     * staff check it, because the customer may already have been charged.
+     */
+    protected function refund(array $parsed, SmsRule $rule, Collection $wallets, PhoneSms $sms): string
+    {
+        $requests = Transaction::query()
+            ->where('kind', Transaction::KIND_REQUEST)
+            ->whereIn('status', [Transaction::PROCESSING, Transaction::WAITING, Transaction::REVIEW, Transaction::SUCCESSFUL])
+            ->whereIn('service_id', $wallets->pluck('id'))
+            ->where('created_at', '>=', now()->subDay())
+            ->orderByDesc('id')
+            ->get();
+
+        $trx = $parsed['trx_id'] ?? null;
+        $match = $trx ? $requests->first(fn (Transaction $t) => $t->trx_id !== null && strcasecmp($t->trx_id, $trx) === 0) : null;
+        if (! $match) {
+            // A different TrxID on our row means it is another payment.
+            $same = $requests->filter(fn (Transaction $t) => ($t->trx_id === null || ! $trx)
+                && abs((float) $t->amount - (float) $parsed['amount']) < 0.01
+                && WalletSmsParser::numberFits($parsed, $t->customer_number) === true);
+            $match = $same->count() === 1 ? $same->first() : null;   // two alike: don't guess
+        }
+        if (! $match) {
+            return 'no_match';
+        }
+
+        $this->transactions->refundedBySms($match, $parsed, $sms->body);
+        $this->alert("Operator refunded {$match->reference} (৳" . number_format((float) $match->amount, 2) . " to {$match->customer_number}): the recharge failed. Check it and mark it failed.");
+
+        return 'refunded';
     }
 
     /**
@@ -300,7 +360,7 @@ class SmsTransactions
         $wallets = $this->walletsFor($sms->sender);
         [$rule, $wallet] = $this->ruleFor($wallets, $sms->body) ?? [null, null];
         $parsed = $this->parser->parse($sms->body);
-        if (! $rule || ! $wallet || ! $parsed) {
+        if (! $rule || ! $wallet || ! $parsed || $parsed['amount'] === null) {
             return null;
         }
         $to = $this->accountFor(collect([$wallet]), $sms);
@@ -375,11 +435,10 @@ class SmsTransactions
             // A different TrxID on our row means it is another payment.
             $done = $done->whereNull('trx_id');
         }
-        if (! $parsed['number']) {
+        if (WalletSmsParser::numberFits($parsed, null) === null) {
             return null;
         }
-        $tail = substr($parsed['number'], -10);
-        $same = $done->filter(fn (Transaction $t) => substr((string) $t->customer_number, -10) === $tail);
+        $same = $done->filter(fn (Transaction $t) => WalletSmsParser::numberFits($parsed, $t->customer_number) === true);
 
         return $same->count() === 1 ? $same->first() : null;   // two alike: don't guess
     }

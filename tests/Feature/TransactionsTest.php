@@ -950,9 +950,9 @@ class TransactionsTest extends TestCase
     {
         $p = new WalletSmsParser();
 
-        $this->assertSame(['direction' => '-', 'amount' => 500.0, 'number' => '01811222333', 'trx_id' => 'ABC123XYZ', 'balance' => 1234.0, 'commission' => null, 'fee' => 0.0],
+        $this->assertSame(['direction' => '-', 'amount' => 500.0, 'number' => '01811222333', 'number_hint' => null, 'trx_id' => 'ABC123XYZ', 'balance' => 1234.0, 'commission' => null, 'fee' => 0.0],
             $p->parse('Cash In Tk 500.00 to 01811222333 successful. Fee Tk 0.00. Balance Tk 1,234.00. TrxID ABC123XYZ at 01/03/2024 10:00'));
-        $this->assertSame(['direction' => '+', 'amount' => 500.0, 'number' => '01711000000', 'trx_id' => '7ABC1234', 'balance' => 9000.0, 'commission' => 2.0, 'fee' => null],
+        $this->assertSame(['direction' => '+', 'amount' => 500.0, 'number' => '01711000000', 'number_hint' => null, 'trx_id' => '7ABC1234', 'balance' => 9000.0, 'commission' => 2.0, 'fee' => null],
             $p->parse('Cash Out Received. Amount: Tk 500 Customer: 01711000000 TxnID: 7ABC1234 Comm: Tk 2 Balance: Tk 9,000 03/12/2026 10:00'));
         $rocket = $p->parse('B2C: Cash-Out from 017110000005 successful. Amount Tk500.00 Fee Tk0 TxnId:1234567890 Balance Tk5,500.00');
         $this->assertSame('+', $rocket['direction']);

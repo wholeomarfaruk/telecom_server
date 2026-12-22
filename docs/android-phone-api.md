@@ -402,9 +402,18 @@ What each SIM may do, and how. Cache it and re-fetch after approval or when told
 - **How rules run:** on every USSD screen, check `rules` in order first. The first rule whose
   `match` fits the screen acts: `reply` types its `value` and you stay on the same step (its
   `expect` is checked against the next screen); `abort` stops (result `failed`); `wait` stops
-  without a verdict (result `waiting`: the server waits for the wallet SMS). No rule fits → the
+  without a verdict (result `waiting`: the server waits for the wallet SMS) — before the PIN it is
+  `failed` (nothing was sent), unless its `value` is `"always"`: then `waiting` anyway. That is for
+  "repeat" notices ("Possible duplicate request", "… within 3.00 minutes of last successful
+  transaction …"): the same one most likely went already, so its SMS confirms it. No rule fits → the
   step goes on as usual. This is how optional screens work, e.g. bKash Send Money's
   "Enter Reference": `{ "match": "(?i)reference", "action": "reply", "value": "{{reference|1}}" }`.
+- `retry` closes the dialog and puts the job back at the **end of the phone's line**: the phone runs
+  its other jobs meanwhile and starts this one again from the dial after `value` seconds (default 3),
+  at most twice. Send `app-job-status` `queued` with a `note` so the server keeps waiting. Never
+  after the PIN (then the result is `waiting`); a job that still hits it on its last try before the
+  PIN ends `failed` (nothing was sent). Example:
+  `{ "match": "(?i)connection\\s*problem|invalid\\s*mmi", "action": "retry", "value": "5" }`.
 - Placeholders such as `{{msisdn}}`, `{{amount}}`, `{{type}}`, `{{reference}}` and `{{PIN}}` are filled from the job.
   `{{name|default}}` uses the default when the job has no value (`{{reference|1}}` → staff's reference, else `1`).
   **Never log the `{{PIN}}` step's input.**
@@ -529,7 +538,8 @@ Send it yourself when a job waits in the line and when it starts, and as the ans
 ```
 
 `state`:
-- `queued`: in the line; add `"position": 2`.
+- `queued`: in the line; add `"position": 2`. Add a `note` when a `retry` rule put it back at the
+  end of the line (`"note": "Connection problem — trying again in 5 s (1/2)"`): POS shows it.
 - `running`: the USSD is running now.
 - `done`: finished; send (or send again) its `app-job-result` too.
 - `unknown`: this phone has no such job (app reinstalled, data cleared). The server sends it to **Check**.

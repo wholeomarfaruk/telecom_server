@@ -118,7 +118,7 @@ class AgentMessenger
             app(\App\Services\Transactions\TransactionService::class)->applyResult($agent, $data);
         }
 
-        // "app-job-status": { msg_id | transaction, state: queued|running|done|unknown, position? }
+        // "app-job-status": { msg_id | transaction, state: queued|running|done|unknown, position?, note? }
         if ($event === 'app-job-status') {
             app(\App\Services\Transactions\TransactionService::class)->applyJobStatus($agent, $data);
         }

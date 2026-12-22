@@ -21,12 +21,15 @@ class SmsRule extends Model
     public const CONFIRM = 'confirm';
     public const BALANCE = 'balance';
     public const IGNORE = 'ignore';
+    public const REFUND = 'refund';
 
     public const DOES = [
         self::MONEY_IN => 'Money in — new unsettled entry',
         self::CONFIRM => 'Confirm our request (successful)',
         self::BALANCE => 'Only update the balance',
         self::IGNORE => 'Ignore',
+        // "Your account has been credited back for failed transaction number R… to transfer 30 TK to 1302264607"
+        self::REFUND => 'Operator refunded our request (failed) — send it to Check',
     ];
 
     protected $fillable = [

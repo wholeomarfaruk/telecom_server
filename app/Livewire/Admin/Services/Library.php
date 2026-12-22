@@ -192,7 +192,8 @@ class Library extends Component
         foreach (array_diff($wanted, $current) as $walletId) {
             $order = $this->smsPattern === '.'
                 ? 100
-                : ((int) \Illuminate\Support\Facades\DB::table('service_sms_rule')->where('service_id', $walletId)->where('sort_order', '<', 100)->max('sort_order')) + 10;
+                // Before the tail (90 "no money in it", 100 catch-all).
+                : min(89, ((int) \Illuminate\Support\Facades\DB::table('service_sms_rule')->where('service_id', $walletId)->where('sort_order', '<', 90)->max('sort_order')) + 10);
             $rule->wallets()->attach($walletId, ['sort_order' => $order]);
         }
 

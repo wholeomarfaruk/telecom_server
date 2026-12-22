@@ -423,10 +423,11 @@ class TransactionService
     }
 
     /**
-     * "app-job-status" { msg_id | transaction, state: queued|running|done|unknown, position? }:
+     * "app-job-status" { msg_id | transaction, state: queued|running|done|unknown, position?, note? }:
      * the phone's answer to "job.status", or sent by itself when a job waits in its
      * line or starts running. Queued / running keeps the job alive (POS shows it);
-     * unknown (the phone has no such job) sends it to Check.
+     * unknown (the phone has no such job) sends it to Check. A note says why it waits
+     * ("Connection problem — trying again in 5 s (1/2)": put back in its line).
      */
     public function applyJobStatus(AgentDevice $phone, array $data): ?Transaction
     {
@@ -454,8 +455,9 @@ class TransactionService
         }
 
         $position = (int) ($data['position'] ?? 0);
+        $note = is_string($data['note'] ?? null) ? trim(mb_substr($data['note'], 0, 120)) : '';
         $reason = match ($state) {
-            'queued' => 'Waiting in the phone\'s line' . ($position > 0 ? " (#{$position})" : ''),
+            'queued' => 'Waiting in the phone\'s line' . ($position > 0 ? " (#{$position})" : '') . ($note !== '' ? " — {$note}" : ''),
             'running' => 'USSD action running on the phone',
             default => 'The phone finished it, its result is on the way',
         };
@@ -587,6 +589,26 @@ class TransactionService
      * "successful" first). Nothing changes status: the SMS is linked, and fills
      * what the USSD screen didn't give (fee, TrxID, balance).
      */
+    /**
+     * The operator gave the money back for this request (refund SMS): it failed.
+     * Not yet final → Check, for staff to mark failed. Already successful → kept
+     * (its money and khata are booked) but flagged, so staff see it.
+     */
+    public function refundedBySms(Transaction $tx, array $parsed, string $body): Transaction
+    {
+        $reason = 'Operator refunded it — the recharge failed' . (! empty($parsed['trx_id']) ? " ({$parsed['trx_id']})" : '') . '. Check, then mark it failed.';
+
+        if ($tx->status !== Transaction::SUCCESSFUL && $this->toCheck($tx, 'Refund SMS from the operator', mb_substr($reason, 0, 250))) {
+            return $tx->fresh();
+        }
+
+        $tx = $tx->fresh();
+        $tx->update(['flag_reason' => mb_substr($reason, 0, 500)]);
+        $this->event($tx, $tx->status, $tx->status, null, 'Refund SMS from the operator: ' . mb_substr($body, 0, 200));
+
+        return $tx;
+    }
+
     public function attachSmsToDone(Transaction $tx, array $parsed, int $phoneSmsId, string $body, ?int $smsRuleId = null): Transaction
     {
         $changes = [
@@ -1057,10 +1079,9 @@ class TransactionService
         if (! empty($parsed['trx_id']) && ($byTrx = $candidates->firstWhere('trx_id', $parsed['trx_id']))) {
             return $byTrx;
         }
-        $tail = ! empty($parsed['number']) ? substr($parsed['number'], -10) : null;
-
+        // Same number when both have one (the SMS may hide part of it: "0163XXXX901").
         return $candidates->first(fn (Transaction $t) => $t->trx_id === null
-            && ($t->customer_number === null || $tail === null || substr((string) $t->customer_number, -10) === $tail));
+            && ($t->customer_number === null || WalletSmsParser::numberFits($parsed, $t->customer_number) !== false));
     }
 
     public function markPaid(Transaction $tx, User $by, ?string $pin): Transaction

@@ -174,6 +174,22 @@ class Transaction extends Model
         return $this->belongsTo(User::class, 'verified_by');
     }
 
+    /**
+     * The wallet / operator refused it as a repeat of a recent one — so the same
+     * one most likely went already:
+     *   bKash  "Possible duplicate request, call 16247 for details."
+     *   Robi   "Recharge failed. Reason: The mobile number … cannot use the same recharge service within 2.00 minutes of last successful transaction …"
+     *   BL     "The mobile number … cannot use the any recharge service within 3.00 minutes of last successful transaction as last transfer amount is same as current requested amount."
+     *   GP SMS "Failed due to 115:Duplicate transaction detected. Ref no : BD…"
+     */
+    public const DUPLICATE_NOTICE = '/duplicate|within\s*[\d.]+\s*min(?:ute)?s?\s*of\s*(?:the\s*)?last|same\s*recharge\s*service|same\s*as\s*current\s*requested|try\s*(?:again\s*)?after\s*[\d.]+\s*min/i';
+
+    /** Its last USSD screen was such a "repeat" notice (it waits for the wallet SMS). */
+    public function isDuplicateNotice(): bool
+    {
+        return $this->response !== null && preg_match(self::DUPLICATE_NOTICE, $this->response) === 1;
+    }
+
     public static function commissionFrom(mixed $before, mixed $after, mixed $amount, string $direction): ?float
     {
         if (! is_numeric($before) || ! is_numeric($after) || ! is_numeric($amount)) {

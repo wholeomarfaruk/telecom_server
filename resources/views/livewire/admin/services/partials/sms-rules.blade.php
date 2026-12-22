@@ -101,12 +101,15 @@
                     </p>
                     @if ($testResult['parsed'])
                         <p class="text-gray-500">
-                            Amount <b>৳{{ number_format((float) $testResult['parsed']['amount'], 2) }}</b>
-                            · Number <b>{{ $testResult['parsed']['number'] ?? '—' }}</b>
+                            Amount <b>{{ $testResult['parsed']['amount'] !== null ? '৳' . number_format((float) $testResult['parsed']['amount'], 2) : '—' }}</b>
+                            · Number <b>{{ $testResult['parsed']['number'] ?? $testResult['parsed']['number_hint'] ?? '—' }}</b>
                             · TrxID <b>{{ $testResult['parsed']['trx_id'] ?? '—' }}</b>
                             · Balance <b>{{ $testResult['parsed']['balance'] !== null ? '৳' . number_format((float) $testResult['parsed']['balance'], 2) : '—' }}</b>
                             · Commission <b>{{ $testResult['parsed']['commission'] !== null ? '৳' . number_format((float) $testResult['parsed']['commission'], 2) : 'from balance change' }}</b>
                         </p>
+                        @if ($testResult['parsed']['amount'] === null)
+                            <p class="text-amber-600">No amount — only the balance is read; money in / confirm can't use it.</p>
+                        @endif
                     @else
                         <p class="text-red-500">No amount found in this text — money in / confirm can't use it.</p>
                     @endif
