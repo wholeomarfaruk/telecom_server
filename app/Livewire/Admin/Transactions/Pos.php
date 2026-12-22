@@ -671,6 +671,36 @@ class Pos extends Component
         $this->dispatch('toast', ['type' => 'success', 'message' => "{$tx->reference} added · settle it when you give the cash"]);
     }
 
+    // ── Balance didn't add up (wallet app, no SMS) ──────────────────────
+
+    /** Ask the phone for the wallet's real balance again. */
+    public function recheckGap(int $id): void
+    {
+        $this->manage();
+        $old = \App\Models\BalanceCheck::findOrFail($id);
+        $check = \App\Models\BalanceCheck::create($old->only(['agent_sim_service_id', 'phone_sms_id', 'reason', 'our_balance', 'sms_before', 'sms_balance', 'gap']) + ['status' => \App\Models\BalanceCheck::PENDING]);
+        $old->update(['status' => \App\Models\BalanceCheck::EXPLAINED, 'explained_by' => auth()->id(), 'explained_note' => 'Checked again']);
+        $check = app(\App\Services\Transactions\BalanceChecks::class)->dial($check);
+        $this->dispatch('toast', ['type' => $check->status === 'pending' ? 'success' : 'warning',
+            'message' => $check->status === 'pending' ? 'The phone is checking the balance…' : 'Could not ask the phone (not connected, or no check_balance action).']);
+    }
+
+    /** "Check now": the phone dials the wallet's check_balance action. */
+    public function checkBalanceNow(int $accountId): void
+    {
+        $this->manage();
+        $check = app(\App\Services\Transactions\BalanceChecks::class)->checkNow(AgentSimService::findOrFail($accountId));
+        $this->dispatch('toast', ['type' => $check->status === 'pending' ? 'success' : 'warning',
+            'message' => $check->status === 'pending' ? 'The phone is checking the balance…' : 'Could not ask the phone (not connected, or no check_balance action).']);
+    }
+
+    /** Staff sorted it out (nothing to add). */
+    public function explainGap(int $id): void
+    {
+        $this->manage();
+        app(\App\Services\Transactions\BalanceChecks::class)->explain(\App\Models\BalanceCheck::findOrFail($id), auth()->user(), 'Sorted by hand');
+    }
+
     public function openBalance(int $accountId): void
     {
         $this->manage();
@@ -980,6 +1010,9 @@ class Pos extends Component
             'cashOuts' => $this->tabQuery('cashout')->with(['product', 'wallet', 'smsRule', 'phone:id,nickname'])->latest('id')->limit(30)->get(),
             'balances' => $this->balances(),
             'walletSms' => $walletSms,
+            'gaps' => \App\Models\BalanceCheck::with(['account.service', 'account.sim.agentDevice'])
+                ->whereIn('status', [...\App\Models\BalanceCheck::OPEN, \App\Models\BalanceCheck::PENDING])
+                ->where('created_at', '>=', now()->subDays(3))->latest('id')->limit(10)->get(),
             'drawerData' => $this->drawerData(),
             'edit' => $this->editData(),
             'actAccounts' => $this->actModal && $this->actType === 'done' && $this->actId

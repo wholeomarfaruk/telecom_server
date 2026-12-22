@@ -35,6 +35,17 @@ class IncomingSms
     /** @return array{status: string, sms: ?PhoneSms} */
     public function record(AgentDevice $phone, array $data): array
     {
+        // A wallet app's notification (something done on the app sends no SMS): kept as that wallet's SMS.
+        $source = ($data['source'] ?? 'sms') === 'app' ? 'app' : 'sms';
+        $package = null;
+        if ($source === 'app') {
+            $notice = app(WalletNotices::class)->asSms($phone, $data);
+            if (! $notice) {
+                return ['status' => self::INVALID, 'sms' => null];   // not a known wallet app on this phone
+            }
+            [$data, $package] = [$notice['data'], $notice['package']];
+        }
+
         $from = trim((string) ($data['from'] ?? ''));
         $body = (string) ($data['body'] ?? '');
         if ($from === '' || trim($body) === '') {
@@ -85,6 +96,8 @@ class IncomingSms
                 'received_at' => $receivedAt ?? now(),
                 'app_sms_id' => $appId,
                 'fingerprint' => $fingerprint,
+                'source' => $source,
+                'app_package' => $package,
             ]);
         } catch (UniqueConstraintViolationException) {
             // The same SMS arrived twice at the same moment (socket + HTTP).

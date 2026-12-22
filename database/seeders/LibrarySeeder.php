@@ -159,6 +159,30 @@ class LibrarySeeder extends Seeder
         foreach ($scripts as $script) {
             UssdScript::firstOrCreate(['name' => $script['name']], $script);
         }
+
+        // bKash "check_balance": the phone runs it when an SMS's balance doesn't add up (something was
+        // done on the wallet app, which sends no SMS) — see BalanceChecks. Picks "My bKash" → "Check
+        // Balance" by their text, then the PIN only on a PIN screen; any other menu stops before the PIN.
+        // OFF until an admin tests it on a SIM (Services → bKash → Check balance → Test) and turns it on.
+        if ($bkash = \App\Models\Service::where('code', 'bkash')->first()) {
+            \App\Models\ServiceAction::firstOrCreate(['service_id' => $bkash->id, 'code' => \App\Services\Transactions\BalanceChecks::ACTION], [
+                'name' => 'Check balance (auto, when an SMS doesn\'t add up)',
+                'ussd_code' => '*247#',
+                'steps' => [
+                    ['action' => 'dial', 'value' => '*247#', 'expect' => '(?i)pin'],
+                    ['action' => 'reply', 'value' => '{{PIN}}', 'final' => true],
+                ],
+                'rules' => [
+                    ['match' => '(?im)^\s*\d{1,2}\s*[.):-]\s*check\s*balance', 'action' => 'reply_option', 'value' => 'check\s*balance'],
+                    ['match' => '(?im)^\s*\d{1,2}\s*[.):-]\s*my\s*bkash', 'action' => 'reply_option', 'value' => 'my\s*bkash'],
+                ],
+                'requires_pin' => true,
+                'timeout_seconds' => 60,
+                'is_active' => false,
+                'show_in_pos' => false,
+                'show_in_customer' => false,
+            ]);
+        }
         foreach ($ruleSets as $set) {
             $row = UssdRuleSet::firstOrCreate(['name' => $set['name']], $set);
             if (! $row->wasRecentlyCreated && $set['name'] === 'bKash errors' && $row->rules == $firstBkash) {

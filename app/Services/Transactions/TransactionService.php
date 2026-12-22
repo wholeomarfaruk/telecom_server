@@ -507,6 +507,11 @@ class TransactionService
      */
     public function applyResult(AgentDevice $phone, array $data): ?Transaction
     {
+        // A "check balance" job (BalanceChecks), not a request.
+        if (app(BalanceChecks::class)->applyResult($data)) {
+            return null;
+        }
+
         $tx = Transaction::query()
             ->where('agent_device_id', $phone->id)
             ->where(fn ($q) => $q->where('job_msg_id', (string) ($data['msg_id'] ?? '-'))->orWhere('reference', (string) ($data['transaction'] ?? '-')))
@@ -1245,6 +1250,8 @@ class TransactionService
                     $reviewed++;
                 }
             });
+
+        app(BalanceChecks::class)->expire();
 
         return [$dispatched, $reviewed];
     }

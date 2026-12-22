@@ -34,6 +34,9 @@ class ServiceList extends Component
     public bool $pinRequired = false;
     public string $pinLength = '';
     public string $smsSender = '';
+
+    /** Wallet apps on the agent phone whose notifications count like the wallet's SMS. */
+    public string $appPackages = '';
     /** @var array<string, string> kind (personal | agent | customer) → "send_money: 50000/day, 300000/month" lines */
     public array $walletLimits = ['personal' => '', 'agent' => '', 'customer' => ''];
 
@@ -102,6 +105,7 @@ class ServiceList extends Component
         $this->pinRequired = $service?->pin_required ?? false;
         $this->pinLength = $service?->pin_length ? (string) $service->pin_length : '';
         $this->smsSender = (string) ($service?->settings['sms_sender'] ?? '');
+        $this->appPackages = implode(', ', \App\Services\Agents\WalletNotices::packagesOf($service));
         $this->walletLimits = collect(\App\Support\WalletLimits::KINDS)
             ->map(fn ($l, $kind) => \App\Support\LimitRules::text($service?->settings['limits'][$kind] ?? null))->all();
         $this->serviceModal = true;
@@ -118,12 +122,15 @@ class ServiceList extends Component
             'description' => 'nullable|string|max:1000',
             'logo_id' => 'nullable|integer|exists:files,id',
             'smsSender' => 'nullable|string|max:100',
+            'appPackages' => ['nullable', 'string', 'max:300', 'regex:/^[A-Za-z0-9_.,\s]*$/'],
             'pinLength' => ['nullable', 'required_if:pinRequired,true', Rule::in(array_map('strval', Service::PIN_LENGTHS))],
         ], ['pinLength.required_if' => 'Choose how many digits the PIN has.', 'code.regex' => 'Use lowercase letters, digits and underscores.', 'provider.regex' => 'Use lowercase letters, digits and underscores.']);
 
-        unset($data['pinLength'], $data['smsSender']);
+        unset($data['pinLength'], $data['smsSender'], $data['appPackages']);
         $settings = (array) ($this->serviceId ? Service::find($this->serviceId)?->settings : []);
         $settings['sms_sender'] = trim($this->smsSender) !== '' ? trim($this->smsSender) : null;
+        $packages = array_values(array_filter(array_map('trim', explode(',', $this->appPackages))));
+        $settings['app_packages'] = $packages ?: null;
 
         $limits = [];
         foreach (array_keys(\App\Support\WalletLimits::KINDS) as $kind) {

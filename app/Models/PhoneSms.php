@@ -14,7 +14,7 @@ class PhoneSms extends Model
 
     protected $fillable = [
         'agent_device_id', 'agent_sim_id', 'slot', 'receiver', 'sender', 'body',
-        'received_at', 'read_at', 'app_sms_id', 'fingerprint', 'sms_rule_id', 'outcome', 'smsc', 'flag', 'flag_reason',
+        'received_at', 'read_at', 'app_sms_id', 'fingerprint', 'sms_rule_id', 'outcome', 'smsc', 'flag', 'flag_reason', 'source', 'app_package',
     ];
 
     protected function casts(): array

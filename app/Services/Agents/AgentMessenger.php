@@ -66,6 +66,12 @@ class AgentMessenger
         }
 
         $tx = \App\Models\Transaction::with(['account', 'action'])->where('job_msg_id', $message->msg_id)->first();
+        if (! $tx) {
+            // A "check balance" job: its account's PIN, when its action types it.
+            $pin = \App\Services\Transactions\BalanceChecks::pinFor($message->msg_id);
+
+            return $pin ? ['pin' => $pin] : [];
+        }
 
         // Only when the action types the PIN (ServiceAction::usesPin) — never more often than needed.
         return $tx?->action?->usesPin($tx->account_type) && $tx->account?->pin ? ['pin' => $tx->account->pin] : [];

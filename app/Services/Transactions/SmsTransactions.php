@@ -61,6 +61,9 @@ class SmsTransactions
     /** Why the SMS being processed is doubtful (set by apply()). */
     protected ?string $flagReason = null;
 
+    /** Its balance didn't add up: the figures, for the phone's balance check (BalanceChecks). */
+    protected ?array $gap = null;
+
     public function __construct(
         protected WalletSmsParser $parser,
         protected TransactionService $transactions,
@@ -85,6 +88,7 @@ class SmsTransactions
         }
 
         $this->flagReason = null;
+        $this->gap = null;
         [$rule, $ruleWallet] = $this->ruleFor($wallets, $sms->body) ?? [null, null];
         $outcome = $this->apply($sms, $wallets, $rule, $ruleWallet);
 
@@ -99,7 +103,29 @@ class SmsTransactions
             $this->alert(($outcome === 'money_in' ? 'Check this cash out before paying: ' : 'Wallet SMS not trusted: ') . $this->flagReason);
         }
 
+        // Didn't add up — usually something done on the wallet app (no SMS): the phone asks the wallet its real balance.
+        if ($this->gap && $this->flagReason === $this->gap['problem'] && $outcome !== 'duplicate') {
+            app(BalanceChecks::class)->afterGap($sms, $this->gap);
+        }
+
         return $outcome;
+    }
+
+    /**
+     * SmsGuard's balance check. A wallet app's own notification may carry no
+     * balance: that alone is no reason to doubt it (only the app can post it).
+     */
+    protected function balanceProblem(PhoneSms $sms, ?AgentSimService $account, ?float $before, ?float $after, float $amount, string $direction): ?string
+    {
+        if ($after === null && $sms->source === 'app') {
+            return null;
+        }
+        $problem = $this->guard->balanceProblem($before, $after, $amount, $direction);
+        if ($problem && $account && $before !== null && $after !== null && $this->gap === null) {
+            $this->gap = ['problem' => $problem, 'account' => $account, 'before' => $before, 'after' => $after, 'amount' => $amount, 'direction' => $direction];
+        }
+
+        return $problem;
     }
 
     /**
@@ -144,8 +170,8 @@ class SmsTransactions
             // Staff already added it by hand (and our balance with it): the SMS balance is the one we have.
             $handMade = $this->transactions->manualMatch($account, $ruleWallet->id, $parsed);
             // (only a commission may still come on top: the amount itself is in already)
-            $problem = $this->guard->balanceProblem($before, $parsed['balance'], (float) $parsed['amount'], '+');
-            if ($problem && $handMade && $this->guard->balanceProblem($before, $parsed['balance'], 0.0, '+') === null) {
+            $problem = $this->balanceProblem($sms, $account, $before, $parsed['balance'], (float) $parsed['amount'], '+');
+            if ($problem && $handMade && $this->balanceProblem($sms, null, $before, $parsed['balance'], 0.0, '+') === null) {
                 $problem = null;
             }
             $this->flagReason = $problem ?? $this->guard->smscProblem($account, $sms->smsc);
@@ -268,7 +294,7 @@ class SmsTransactions
             $current = $account->fresh()->balance;
             $already = $current !== null && $parsed['balance'] !== null && abs((float) $current - (float) $parsed['balance']) < 0.01
                 && $match->agent_sim_service_id === $account->id;
-            $this->flagReason = ($already ? null : $this->guard->balanceProblem($parsed['balance_before'], $parsed['balance'], (float) $parsed['amount'], '-'))
+            $this->flagReason = ($already ? null : $this->balanceProblem($sms, $account, $parsed['balance_before'], $parsed['balance'], (float) $parsed['amount'], '-'))
                 ?? $this->guard->smscProblem($account, $sms->smsc);
             if ($this->flagReason) {
                 return 'suspicious';   // the request keeps waiting; staff resolve it
@@ -339,7 +365,7 @@ class SmsTransactions
 
         $sent = $this->ownSend($parsed, $from, $to);
         $this->flagReason = $sent || ! $to ? null
-            : $this->guard->balanceProblem($parsed['balance_before'] ?? null, $parsed['balance'], (float) $parsed['amount'], '+');
+            : $this->balanceProblem($sms, $to, $parsed['balance_before'] ?? null, $parsed['balance'], (float) $parsed['amount'], '+');
 
         if (! $this->transactions->createOwnTransferIn($parsed, $to, $wallet->id, $sms->id, $sms->body, $rule, $from, $this->flagReason)) {
             return 'duplicate';

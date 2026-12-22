@@ -275,6 +275,7 @@
                 <span class="ml-auto text-sm font-bold text-emerald-700">{{ $tk($stats['unsettled']) }}</span>
                 @can('transaction.manage')
                     <button type="button" wire:click="openMoneyIn" title="Money came but no SMS? Add it by hand" class="w-7 h-7 inline-flex items-center justify-center rounded-lg text-emerald-700 hover:bg-white"><i class="bx bx-plus"></i></button>
+                    <button type="button" wire:click="$dispatch('open-screenshot')" title="Done on the wallet app (no SMS)? Add it from a screenshot" class="w-7 h-7 inline-flex items-center justify-center rounded-lg text-indigo-600 hover:bg-white"><i class="bx bx-image-add"></i></button>
                 @endcan
                 <button type="button" wire:click="openDrawer('cashout')" title="Open full list" class="w-7 h-7 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-white hover:text-emerald-700"><i class="bx bx-expand-alt"></i></button>
             </div>
@@ -306,6 +307,8 @@
                 @endforelse
             </div>
         </div>
+
+        @include('livewire.admin.transactions.partials.balance-gaps', ['gaps' => $gaps])
 
         {{-- Balances: compact, all at a glance --}}
         <div class="shrink-0 bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
@@ -1007,4 +1010,7 @@
             </form>
         </div>
     </div>
+    @can('transaction.manage')
+        <livewire:admin.transactions.from-screenshot wire:key="from-screenshot" />
+    @endcan
 </div>

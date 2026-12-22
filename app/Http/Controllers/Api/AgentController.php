@@ -91,6 +91,8 @@ class AgentController extends Controller
             'messages.*.body' => 'required|string|max:5000',
             'messages.*.smsc' => 'nullable|string|max:30',
             'messages.*.received_at' => 'nullable',
+            'messages.*.source' => 'nullable|in:sms,app',          // app = a wallet app's notification
+            'messages.*.package' => 'nullable|string|max:100',
         ])->validate();
 
         $agent = $request->attributes->get('agent');
@@ -140,6 +142,9 @@ class AgentController extends Controller
         ]);
 
         $tx = $transactions->applyResult($request->attributes->get('agent'), $data);
+        if (! $tx && isset($data['msg_id']) && \App\Models\BalanceCheck::where('msg_id', $data['msg_id'])->exists()) {
+            return response()->json(['ok' => true, 'balance_check' => true]);
+        }
 
         return $tx
             ? response()->json(['ok' => true, 'transaction' => $tx->reference, 'status' => $tx->status])

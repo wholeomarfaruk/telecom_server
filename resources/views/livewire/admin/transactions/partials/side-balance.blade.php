@@ -29,6 +29,9 @@
         <span class="block text-base font-bold {{ $acc->balance === null ? 'text-gray-300' : 'text-gray-900' }}">{{ $acc->balance === null ? '—' : $tk($acc->balance) }}</span>
         <span class="block text-[11px] {{ $stale ? 'text-amber-500' : 'text-gray-400' }}">{{ $acc->balance_updated_at ? $acc->balance_updated_at->diffForHumans(null, true, true) . ' ago' : 'never' }}</span>
     </span>
+    @if (($canSet ?? false) && \App\Services\Transactions\BalanceChecks::actionFor($acc))
+        <button type="button" wire:click="checkBalanceNow({{ $acc->id }})" title="Ask the phone for the wallet's real balance (Check balance on USSD)" class="shrink-0 w-8 h-8 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-sky-50 hover:text-sky-600"><i class="bx bx-refresh"></i></button>
+    @endif
     @if ($canSet ?? false)
         <button type="button" wire:click="openBalance({{ $acc->id }})" title="Set the balance by hand" class="shrink-0 w-8 h-8 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-indigo-50 hover:text-indigo-600"><i class="bx bx-edit-alt"></i></button>
     @endif

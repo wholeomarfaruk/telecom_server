@@ -61,6 +61,11 @@
                     @if ($detail->response)
                         <div><p class="text-xs font-semibold text-gray-500 mb-1">Phone (USSD) answer</p><p class="text-sm text-gray-700 bg-gray-50 rounded-lg p-3 whitespace-pre-line">{{ $detail->response }}</p></div>
                     @endif
+                    @if ($detail->proof_path)
+                        <a href="{{ \Illuminate\Support\Facades\Storage::disk('public')->url($detail->proof_path) }}" target="_blank" rel="noopener" class="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">
+                            <i class="bx bx-image text-indigo-500"></i> Wallet app screenshot <i class="bx bx-link-external ml-auto text-gray-400"></i>
+                        </a>
+                    @endif
                     @if ($detail->sms_body)
                         <div><p class="text-xs font-semibold text-gray-500 mb-1">SMS</p><p class="text-sm text-gray-700 bg-emerald-50/60 rounded-lg p-3 whitespace-pre-line">{{ $detail->sms_body }}</p></div>
                     @endif

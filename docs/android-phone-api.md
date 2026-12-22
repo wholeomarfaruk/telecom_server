@@ -310,6 +310,25 @@ The reply says what happened to each SMS. Mark both `stored` and `duplicate` as 
 ```
 - Over the WebSocket, send event `app-sms` with the same data (one SMS per event).
 
+**Wallet app notifications.** Something done on a wallet app (bKash, Nagad, Rocket, Upay — send
+money, cash in, recharge, meter, bill, fee, merchant payment …) sends no SMS, only the app's
+notification. With Notification access on, the app sends those like an SMS:
+
+```json
+{ "id": "app-1734…", "source": "app", "package": "com.bKash.customerapp", "from": "com.bKash.customerapp",
+  "body": "Send Money\nTk 500.00 sent to 01812565862 … TrxID DLK552RQNH", "received_at": 1764720000000 }
+```
+
+- Only notifications of wallet apps; never other apps'. `body` = title + big text.
+- The server takes only a package the wallet lists (Admin → Services → wallet → "Wallet app",
+  exact) and keeps it as that wallet's SMS on the SIM holding its account on this phone (status
+  `invalid` otherwise). It is read by the same SMS rules; a missing balance is not doubted.
+
+**Balance check job.** When a wallet SMS's balance doesn't add up (usually something done on the
+app), the server sends a normal `job.assign` with `"transaction": null`, `"purpose": "balance"`
+and the wallet's `check_balance` steps. Run it like any job and send `app-job-result` with
+`balance` (or the screen in `response`): the server compares it with the SMS.
+
 ### Wallet balance: `POST /phone/balance`
 
 Send it whenever the phone learns a wallet's balance (after a recharge, from an SMS, or

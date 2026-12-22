@@ -48,7 +48,7 @@ class Transaction extends Model
         'product_id', 'service_id', 'service_action_id', 'customer_number', 'contact_number', 'operator', 'account_type',
         'amount', 'charged', 'customer_name', 'profile_id', 'note', 'send_reference',
         'agent_sim_service_id', 'preferred_account_id', 'agent_device_id', 'slot', 'account_number', 'job_msg_id',
-        'trx_id', 'balance_before', 'balance_after', 'commission', 'fee', 'fee_manual', 'manual', 'response', 'sms_body', 'phone_sms_id', 'sms_rule_id', 'status_reason', 'flag_reason', 'verified_by', 'verified_at',
+        'trx_id', 'balance_before', 'balance_after', 'commission', 'fee', 'fee_manual', 'manual', 'response', 'sms_body', 'proof_path', 'phone_sms_id', 'sms_rule_id', 'status_reason', 'flag_reason', 'verified_by', 'verified_at',
         'channel', 'created_by', 'sent_by', 'sent_at', 'processing_at', 'job_asked_at', 'job_alive_at', 'completed_at', 'settled_by', 'settled_at',
     ];
 

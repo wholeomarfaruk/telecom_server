@@ -161,6 +161,14 @@
                     @error('smsSender') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
                 </div>
                 @if ($category === 'mobile_banking')
+                    <div>
+                        <label class="block text-xs font-medium text-gray-600 mb-1.5">Wallet app (Android package)</label>
+                        <input wire:model="appPackages" type="text" placeholder="com.bKash.customerapp, com.bkash.businessapp" class="{{ $input }} font-mono text-xs">
+                        <p class="text-xs text-gray-400 mt-1">Things done on this wallet's app send no SMS. The agent phone reads this app's notifications and they count like its SMS. Only these exact apps (comma for several).</p>
+                        @error('appPackages') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
+                    </div>
+                @endif
+                @if ($category === 'mobile_banking')
                     <div class="space-y-2">
                         <p class="text-xs font-medium text-gray-600">Wallet limits <span class="font-normal text-gray-400">— auto picks a SIM that still has limit left; one group per line</span></p>
                         @foreach (\App\Support\WalletLimits::KINDS as $kind => $kindLabel)
