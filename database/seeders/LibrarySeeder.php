@@ -33,7 +33,7 @@ class LibrarySeeder extends Seeder
             ],
         ];
 
-        // "Connection problem or invalid MMI code": wait 5 seconds and dial again (twice at most).
+        // "Connection problem or invalid MMI code": wait 5 seconds and dial again (once only; then failed, staff check and Send again).
         // The phone never retries after the PIN — then it waits for the wallet SMS instead,
         // and a retry that still fails before the PIN is "failed, nothing was sent".
         $network = ['match' => '(?i)connection\s*problem|invalid\s*mmi', 'action' => 'retry', 'value' => '5'];

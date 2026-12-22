@@ -410,7 +410,7 @@ What each SIM may do, and how. Cache it and re-fetch after approval or when told
   "Enter Reference": `{ "match": "(?i)reference", "action": "reply", "value": "{{reference|1}}" }`.
 - `retry` closes the dialog and puts the job back at the **end of the phone's line**: the phone runs
   its other jobs meanwhile and starts this one again from the dial after `value` seconds (default 3),
-  at most twice. Send `app-job-status` `queued` with a `note` so the server keeps waiting. Never
+  once only (then failed: staff check and Send again). Send `app-job-status` `queued` with a `note` so the server keeps waiting. Never
   after the PIN (then the result is `waiting`); a job that still hits it on its last try before the
   PIN ends `failed` (nothing was sent). Example:
   `{ "match": "(?i)connection\\s*problem|invalid\\s*mmi", "action": "retry", "value": "5" }`.
@@ -506,8 +506,13 @@ chose this phone and SIM because it is connected and the wallet account has enou
 ```json
 {"event":"app-job-result","channel":"private-phone.4","data":{
   "msg_id":"…", "status":"successful", "response":"<last USSD screen>",
-  "trx_id":"BKX12345", "balance": 4500 }}
+  "trx_id":"BKX12345", "balance": 4500,
+  "screens":["Dial *247#", "1. Send Money\n2. …", "→ 1", "Enter Receiver …", "→ 017…", "Enter PIN", "→ (PIN)", "<last screen>"] }}
 ```
+
+`screens` (optional, at most 30, each at most 500 characters): the whole USSD conversation, each
+screen and what was dialed / sent, in order. Write the PIN as `→ (PIN)`: it must never be in it.
+The server keeps it on the request's timeline (staff open it under **History**), with the result.
 
 `status`:
 - `successful`: done.
@@ -539,7 +544,9 @@ Send it yourself when a job waits in the line and when it starts, and as the ans
 
 `state`:
 - `queued`: in the line; add `"position": 2`. Add a `note` when a `retry` rule put it back at the
-  end of the line (`"note": "Connection problem — trying again in 5 s (1/2)"`): POS shows it.
+  end of the line (`"note": "Connection problem — trying again in 5 s (1/1)"`): POS shows it.
+  With that first `queued`, add the failed try's `screens` (same as in `app-job-result`) once:
+  they go on the timeline.
 - `running`: the USSD is running now.
 - `done`: finished; send (or send again) its `app-job-result` too.
 - `unknown`: this phone has no such job (app reinstalled, data cleared). The server sends it to **Check**.

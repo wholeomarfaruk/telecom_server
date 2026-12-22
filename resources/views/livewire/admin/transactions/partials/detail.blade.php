@@ -20,6 +20,7 @@
                             @endif
                         </div>
                         @if ($detail->status_reason) <p class="text-xs text-orange-600 mt-2">{{ $detail->status_reason }}</p> @endif
+                        @include('livewire.admin.transactions.partials.guide-box', ['guide' => $detail->guide(), 'class' => 'mt-3'])
                         @if ($detail->flag_reason)
                             <p class="text-xs mt-2 {{ $detail->needsCheck() ? 'text-red-600 font-semibold' : 'text-gray-500' }}">
                                 <i class="bx bx-error"></i> {{ $detail->flag_reason }}
@@ -64,13 +65,33 @@
                         <div><p class="text-xs font-semibold text-gray-500 mb-1">SMS</p><p class="text-sm text-gray-700 bg-emerald-50/60 rounded-lg p-3 whitespace-pre-line">{{ $detail->sms_body }}</p></div>
                     @endif
                     <div>
-                        <p class="text-xs font-semibold text-gray-500 mb-2">History</p>
+                        <p class="text-xs font-semibold text-gray-500 mb-2">History <span class="font-normal text-gray-400">· everything that happened, oldest first</span></p>
                         <ol class="relative border-l border-gray-200 ml-1.5 space-y-3">
                             @foreach ($detail->events as $event)
+                                @php
+                                    $d = $event->data ?? [];
+                                    $said = array_filter([
+                                        'USSD screens' => ! empty($d['screens']) ? implode("\n────────\n", (array) $d['screens']) : null,
+                                        'Phone (USSD) answer' => empty($d['screens']) ? ($d['response'] ?? null) : null,
+                                        'Phone said' => $d['reason'] ?? null,
+                                        'SMS' => $d['sms'] ?? null,
+                                        'Answer before sending again' => $d['previous_response'] ?? null,
+                                        'Reason before sending again' => $d['previous_reason'] ?? null,
+                                    ]);
+                                @endphp
                                 <li class="ml-4">
                                     <span class="absolute -left-1.5 mt-1.5 w-3 h-3 rounded-full border-2 border-white {{ str_contains(\App\Models\Transaction::statusColor($event->to_status), 'emerald') ? 'bg-emerald-500' : (str_contains(\App\Models\Transaction::statusColor($event->to_status), 'red') ? 'bg-red-500' : 'bg-indigo-400') }}"></span>
                                     <p class="text-sm text-gray-800"><b>{{ \App\Models\Transaction::statusLabel($event->to_status) }}</b> · {{ $event->note }}</p>
-                                    <p class="text-xs text-gray-400">{{ local_time($event->created_at)?->format('d M, h:i:s A') }}{{ $event->user ? ' · ' . $event->user->name : '' }}</p>
+                                    <p class="text-xs text-gray-400">{{ local_time($event->created_at)?->format('d M, h:i:s A') }}{{ $event->user ? ' · ' . $event->user->name : '' }}{{ ! empty($d['phone']) ? ' · ' . $d['phone'] . ' SIM ' . ($d['slot'] ?? '?') : '' }}</p>
+                                    @if (! empty($d['bn']['what']))
+                                        <p class="mt-1 text-xs text-gray-700 leading-snug" lang="bn"><b>{{ $d['bn']['what'] }}</b> {{ $d['bn']['todo'] ?? '' }}</p>
+                                    @endif
+                                    @foreach ($said as $label => $text)
+                                        <details class="mt-1 group">
+                                            <summary class="text-xs text-indigo-600 cursor-pointer select-none">{{ $label }}</summary>
+                                            <p class="mt-1 text-xs text-gray-700 bg-gray-50 rounded p-2 whitespace-pre-line break-words">{{ $text }}</p>
+                                        </details>
+                                    @endforeach
                                 </li>
                             @endforeach
                         </ol>

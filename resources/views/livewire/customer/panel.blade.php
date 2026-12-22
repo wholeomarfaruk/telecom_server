@@ -191,6 +191,7 @@
                     <div class="min-w-0 flex-1">
                         <p class="text-sm font-medium text-gray-800 truncate">{{ $tx->product?->name ?? $tx->title() }} · <span class="font-mono">{{ \App\Livewire\Customer\Panel::mask($tx->customer_number) }}</span></p>
                         <p class="text-xs text-gray-400">{{ $tx->reference }} · {{ local_time($tx->created_at)?->format('h:i A') }}</p>
+                        @if ($why = \App\Services\Transactions\ResponseGuide::forCustomer($tx)) <p class="text-xs text-red-600 mt-0.5">কারণ: {{ $why }}</p> @endif
                     </div>
                     <div class="text-right">
                         <p class="text-sm font-bold text-gray-900">৳{{ number_format((float) $tx->amount, 2) }}</p>

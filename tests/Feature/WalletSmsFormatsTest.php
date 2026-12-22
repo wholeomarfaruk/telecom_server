@@ -36,6 +36,7 @@ use Tests\TestCase;
  */
 class WalletSmsFormatsTest extends TestCase
 {
+    use Concerns\NagadPhone;
     use RefreshDatabase;
 
     protected function setUp(): void
@@ -194,11 +195,11 @@ class WalletSmsFormatsTest extends TestCase
         app(\App\Services\Agents\AgentMessenger::class)->receive($phone, 'app-received', ['msg_id' => $msgId]);
 
         $service->applyJobStatus($phone, ['msg_id' => $msgId, 'state' => 'queued', 'position' => 2,
-            'note' => 'Connection problem or invalid MMI code. — trying again in 5 s (1/2)']);
+            'note' => 'Connection problem or invalid MMI code. — trying again in 5 s (1/1)']);
 
         $tx->refresh();
         $this->assertSame(Transaction::PROCESSING, $tx->status);
-        $this->assertSame("Waiting in the phone's line (#2) — Connection problem or invalid MMI code. — trying again in 5 s (1/2)", $tx->status_reason);
+        $this->assertSame("Waiting in the phone's line (#2) — Connection problem or invalid MMI code. — trying again in 5 s (1/1)", $tx->status_reason);
     }
 
     public function test_balance_only_sms_updates_the_balance_and_makes_no_entry(): void
@@ -263,37 +264,5 @@ class WalletSmsFormatsTest extends TestCase
         $rule = \App\Models\SmsRule::where('code', 'ra_stock_in')->sole();
         $this->assertEqualsCanonicalizing(['robi_recharge', 'airtel_recharge'], $rule->wallets()->pluck('code')->all());
         $this->assertSame(1, \App\Models\SmsRule::where('code', 'no_money_notice')->count());
-    }
-
-    /** @return array{0: AgentDevice, 1: AgentSimService, 2: ServiceAction, 3: User} */
-    protected function nagadSetup(): array
-    {
-        $admin = User::factory()->create();
-        $admin->assignRole('superadmin');
-        $admin->panels()->attach(1);
-        app(ActionPin::class)->set($admin, '1234');
-
-        $device = Device::create(['fingerprint' => (string) Str::uuid(), 'source' => 'app', 'device_type' => 'smartphone', 'platform' => 'Android']);
-        $phone = AgentDevice::create(['device_id' => $device->id, 'nickname' => 'Counter', 'status' => AgentDevice::APPROVED]);
-        $sim = AgentSim::create(['agent_device_id' => $phone->id, 'slot' => 1, 'msisdn' => '+8801711000001', 'reported_msisdn' => '+8801711000001',
-            'present_in_device' => true, 'reported_at' => now(), 'match_status' => AgentSim::MATCHED, 'is_active' => true]);
-        $wallet = Service::where('code', 'nagad')->sole();
-        $account = AgentSimService::create(['agent_sim_id' => $sim->id, 'service_id' => $wallet->id, 'pin' => '1919', 'is_active' => true, 'balance' => 5000]);
-        $action = ServiceAction::create([
-            'service_id' => $wallet->id, 'product_id' => Product::where('code', 'cash_in')->value('id'),
-            'code' => 'cash_in', 'name' => 'Cash in', 'ussd_code' => '*167#',
-            'steps' => [['action' => 'dial', 'value' => '*167#'], ['action' => 'reply', 'value' => '{{msisdn}}'], ['action' => 'reply', 'value' => '{{amount}}'], ['action' => 'reply', 'value' => '{{PIN}}', 'final' => true]],
-            'rules' => [], 'requires_pin' => true,
-        ]);
-        $this->app->instance(PhoneConnections::class, new class([$phone->id]) extends PhoneConnections {
-            public function __construct(private array $ids) {}
-
-            public function connectedIds(): ?array
-            {
-                return $this->ids;
-            }
-        });
-
-        return [$phone, $account, $action, $admin];
     }
 }

@@ -243,6 +243,9 @@ class SmsTransactions
             $done = $this->doneMatch($sms, $parsed, $rule, $wallets);
             if ($done && $done->id !== $match->id) {
                 $this->transactions->attachSmsToDone($done, $parsed, $sms->id, $sms->body, $rule->id);
+                $this->transactions->addNote($match, "The wallet SMS went to the earlier one ({$done->reference}): this repeat still waits", [
+                    'sms' => mb_substr($sms->body, 0, 2000), 'sms_id' => $sms->id,
+                ]);
 
                 return 'confirmed';
             }

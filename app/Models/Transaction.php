@@ -184,6 +184,16 @@ class Transaction extends Model
      */
     public const DUPLICATE_NOTICE = '/duplicate|within\s*[\d.]+\s*min(?:ute)?s?\s*of\s*(?:the\s*)?last|same\s*recharge\s*service|same\s*as\s*current\s*requested|try\s*(?:again\s*)?after\s*[\d.]+\s*min/i';
 
+    /**
+     * In Bangla: what its answer means and what staff should do, or null.
+     *
+     * @return array{key: string, what: string, todo: string}|null
+     */
+    public function guide(): ?array
+    {
+        return \App\Services\Transactions\ResponseGuide::forTransaction($this);
+    }
+
     /** Its last USSD screen was such a "repeat" notice (it waits for the wallet SMS). */
     public function isDuplicateNotice(): bool
     {

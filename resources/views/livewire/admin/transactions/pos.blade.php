@@ -245,6 +245,11 @@
                             @if ($tx->status === 'processing' && str_contains($tx->status_reason, 'running')) <i class="bx bx-loader-alt bx-spin"></i> @endif{{ $tx->status_reason }}
                         </p>
                     @endif
+                    {{-- In Bangla: what it means / what to do. Waiting ones only when staff must act (a repeat, after the PIN …). --}}
+                    @php $guide = $tx->guide(); @endphp
+                    @if ($guide && ! ($tx->status === 'waiting' && in_array($guide['key'], ['underprocess', 'no_clear'], true)))
+                        @include('livewire.admin.transactions.partials.guide-box', ['guide' => $guide, 'compact' => true, 'class' => 'pl-12 sm:pl-[3.25rem]'])
+                    @endif
                 </div>
             @empty
                 <div class="px-5 py-16 text-center">
@@ -789,6 +794,7 @@
                             </label>
                         </div>
                         @if ($act->status_reason) <p class="text-xs text-orange-600">{{ $act->status_reason }}</p> @endif
+                        @include('livewire.admin.transactions.partials.guide-box', ['guide' => $act->guide()])
                         @if ($act->response) <p class="text-xs text-gray-500 bg-gray-50 rounded-lg p-2 whitespace-pre-line">{{ $act->response }}</p> @endif
                     @endif
                     @if ($actType === 'retry')
@@ -796,6 +802,7 @@
                             <p><i class="bx bx-error"></i> Send again <b>only if the money did NOT go</b>: check the SIM's wallet ({{ $act->action?->ussd_code ?: 'USSD / app' }}) or its SMS first. Otherwise it is sent twice.</p>
                             @if ($act->status_reason) <p class="text-gray-600">{{ $act->status_reason }}</p> @endif
                         </div>
+                        @include('livewire.admin.transactions.partials.guide-box', ['guide' => $act->guide()])
                         <p class="text-xs text-gray-500">It goes to any ready phone / SIM, as a new job.</p>
                     @endif
                     @if ($actType === 'settle')

@@ -135,6 +135,8 @@ class AgentController extends Controller
             'trx_id' => 'nullable|string|max:40',
             'balance' => 'nullable|numeric|min:0',
             'fee' => 'nullable|numeric|min:0',
+            'screens' => 'nullable|array|max:30',   // every USSD screen of the session, for the timeline
+            'screens.*' => 'nullable|string|max:500',
         ]);
 
         $tx = $transactions->applyResult($request->attributes->get('agent'), $data);
@@ -165,6 +167,8 @@ class AgentController extends Controller
             'state' => 'required|in:queued,running,done,unknown',
             'position' => 'nullable|integer|min:1|max:1000',
             'note' => 'nullable|string|max:200',
+            'screens' => 'nullable|array|max:30',   // the USSD screens of a try put back in the line
+            'screens.*' => 'nullable|string|max:500',
         ]);
 
         $tx = $transactions->applyJobStatus($request->attributes->get('agent'), $data);

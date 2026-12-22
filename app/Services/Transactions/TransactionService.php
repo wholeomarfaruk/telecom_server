@@ -344,7 +344,11 @@ class TransactionService
                     $reason = 'Waiting for a ready phone / SIM — ' . $blocked->take(3)->map(fn ($r) => static::accountLabel($r['account']) . ': ' . implode(', ', $r['reasons']))->implode(' · ');
                 }
             }
-            $tx->update(['status_reason' => mb_substr($reason, 0, 250)]);
+            $reason = mb_substr($reason, 0, 250);
+            if ($tx->status_reason !== $reason) {   // only when it changes: dispatch runs every tick
+                $this->event($tx, $tx->status, $tx->status, null, $reason);
+            }
+            $tx->update(['status_reason' => $reason]);
 
             return $tx;
         }
@@ -427,7 +431,7 @@ class TransactionService
      * the phone's answer to "job.status", or sent by itself when a job waits in its
      * line or starts running. Queued / running keeps the job alive (POS shows it);
      * unknown (the phone has no such job) sends it to Check. A note says why it waits
-     * ("Connection problem — trying again in 5 s (1/2)": put back in its line).
+     * ("Connection problem — trying again in 5 s (1/1)": put back in its line).
      */
     public function applyJobStatus(AgentDevice $phone, array $data): ?Transaction
     {
@@ -462,19 +466,21 @@ class TransactionService
             default => 'The phone finished it, its result is on the way',
         };
         $alive = ['job_asked_at' => null, 'job_alive_at' => now(), 'status_reason' => $reason];
+        // A try put back in the line ("retry" rule) sends its USSD screens once: keep them.
+        $tried = array_intersect_key(static::phoneSaid(['screens' => $data['screens'] ?? null]), ['screens' => 1]);
 
         // Lost connection sent it to Check, but it is still on the phone: back to processing.
         if ($tx->status === Transaction::REVIEW && $tx->processing_at) {
             try {
-                return $this->transition($tx, [Transaction::REVIEW], Transaction::PROCESSING, null, $reason, $alive);
+                return $this->transition($tx, [Transaction::REVIEW], Transaction::PROCESSING, null, $reason, $alive, $tried);
             } catch (TransactionException) {
                 return $tx->fresh();
             }
         }
 
         if ($tx->status === Transaction::PROCESSING) {
-            if ($tx->status_reason !== $reason) {
-                $this->event($tx, $tx->status, $tx->status, null, $reason);
+            if ($tx->status_reason !== $reason || $tried) {
+                $this->event($tx, $tx->status, $tx->status, null, $reason, $tried);
             }
             $tx->update($alive);
         }
@@ -513,7 +519,16 @@ class TransactionService
             default => null,
         };
 
-        if (! $tx || ! $status || ! in_array($tx->status, [Transaction::PENDING, Transaction::PROCESSING, Transaction::WAITING, Transaction::REVIEW], true)) {
+        // Everything the phone said goes on the timeline, also a result that comes too late to count.
+        $said = static::phoneSaid($data);
+
+        if (! $tx) {
+            return null;
+        }
+        if (! $status || ! in_array($tx->status, [Transaction::PENDING, Transaction::PROCESSING, Transaction::WAITING, Transaction::REVIEW], true)) {
+            $this->event($tx, $tx->status, $tx->status, null,
+                'Phone result "' . mb_substr((string) ($data['status'] ?? '?'), 0, 20) . '" came, not used: this is already ' . Transaction::statusLabel($tx->status), $said);
+
             return $tx;
         }
 
@@ -545,7 +560,36 @@ class TransactionService
             $changes['completed_at'] = now();
         }
 
-        return $this->transition($tx, [$tx->status], $status, null, 'Phone result: ' . $status, $changes);
+        try {
+            return $this->transition($tx, [$tx->status], $status, null, 'Phone result: ' . $status, $changes, $said);
+        } catch (TransactionException) {
+            // It moved on meanwhile (an SMS confirmed it): keep what the phone said anyway.
+            $tx = $tx->fresh();
+            $this->event($tx, $tx->status, $tx->status, null, 'Phone result "' . $status . '" came, not used: this is already ' . Transaction::statusLabel($tx->status), $said);
+
+            return $tx;
+        }
+    }
+
+    /**
+     * The phone's whole answer, for the timeline: the last screen, the reason,
+     * every USSD screen of the session (PIN never in it) and what it read.
+     */
+    protected static function phoneSaid(array $data): array
+    {
+        $screens = collect(is_array($data['screens'] ?? null) ? $data['screens'] : [])
+            ->filter(fn ($s) => is_string($s) && trim($s) !== '')
+            ->take(30)->map(fn ($s) => mb_substr($s, 0, 500))->values()->all();
+
+        return array_filter([
+            'phone_status' => isset($data['status']) ? mb_substr((string) $data['status'], 0, 20) : null,
+            'response' => isset($data['response']) ? mb_substr((string) $data['response'], 0, 2000) : null,
+            'reason' => isset($data['reason']) ? mb_substr((string) $data['reason'], 0, 250) : null,
+            'screens' => $screens ?: null,
+            'trx_id' => isset($data['trx_id']) ? mb_substr((string) $data['trx_id'], 0, 40) : null,
+            'balance' => isset($data['balance']) && is_numeric($data['balance']) ? (float) $data['balance'] : null,
+            'fee' => isset($data['fee']) && is_numeric($data['fee']) ? (float) $data['fee'] : null,
+        ], fn ($v) => $v !== null && $v !== '');
     }
 
     // ── From SMS ────────────────────────────────────────────────────────
@@ -581,7 +625,7 @@ class TransactionService
             'sms_rule_id' => $smsRuleId ?? $tx->sms_rule_id,
             'completed_at' => now(),
             'status_reason' => null,
-        ]);
+        ], ['sms' => mb_substr($body, 0, 2000), 'sms_id' => $phoneSmsId]);
     }
 
     /**
@@ -598,13 +642,14 @@ class TransactionService
     {
         $reason = 'Operator refunded it — the recharge failed' . (! empty($parsed['trx_id']) ? " ({$parsed['trx_id']})" : '') . '. Check, then mark it failed.';
 
-        if ($tx->status !== Transaction::SUCCESSFUL && $this->toCheck($tx, 'Refund SMS from the operator', mb_substr($reason, 0, 250))) {
+        $sms = ['sms' => mb_substr($body, 0, 2000)] + array_filter(['trx_id' => $parsed['trx_id'] ?? null]);
+        if ($tx->status !== Transaction::SUCCESSFUL && $this->toCheck($tx, 'Refund SMS from the operator', mb_substr($reason, 0, 250), $sms)) {
             return $tx->fresh();
         }
 
         $tx = $tx->fresh();
         $tx->update(['flag_reason' => mb_substr($reason, 0, 500)]);
-        $this->event($tx, $tx->status, $tx->status, null, 'Refund SMS from the operator: ' . mb_substr($body, 0, 200));
+        $this->event($tx, $tx->status, $tx->status, null, 'Refund SMS from the operator', $sms);
 
         return $tx;
     }
@@ -629,6 +674,8 @@ class TransactionService
 
         $tx->update($changes);
         $this->event($tx, $tx->status, $tx->status, null, 'Wallet SMS matched', array_filter([
+            'sms' => mb_substr($body, 0, 2000),
+            'sms_id' => $phoneSmsId,
             'fee' => $changes['fee'] ?? null,
             'trx_id' => $parsed['trx_id'] ?? null,
         ], fn ($v) => $v !== null));
@@ -1135,10 +1182,11 @@ class TransactionService
             $tx = $this->chooseSim($tx, $runOn, $by);
         }
 
+        // The last answer is cleared on the row, but stays on the timeline.
         $tx = $this->transition($tx, [Transaction::REVIEW, Transaction::FAILED], Transaction::PENDING, $by, 'Sent again', [
             'job_msg_id' => null, 'agent_sim_service_id' => null, 'agent_device_id' => null, 'slot' => null,
             'response' => null, 'status_reason' => null, 'completed_at' => null, 'processing_at' => null,
-        ]);
+        ], array_filter(['previous_response' => $tx->response, 'previous_reason' => $tx->status_reason]));
 
         return $this->dispatch($tx);
     }
@@ -1242,10 +1290,10 @@ class TransactionService
         return false;
     }
 
-    protected function toCheck(Transaction $tx, string $note, string $reason): bool
+    protected function toCheck(Transaction $tx, string $note, string $reason, array $data = []): bool
     {
         try {
-            $this->transition($tx, [$tx->status], Transaction::REVIEW, null, $note, ['job_asked_at' => null, 'status_reason' => $reason]);
+            $this->transition($tx, [$tx->status], Transaction::REVIEW, null, $note, ['job_asked_at' => null, 'status_reason' => $reason], $data + ['reason' => $reason]);
 
             return true;
         } catch (TransactionException) {
@@ -1271,8 +1319,26 @@ class TransactionService
         });
     }
 
+    /** A line on the timeline that changes nothing else. */
+    public function addNote(Transaction $tx, string $note, array $data = [], ?User $by = null): void
+    {
+        $this->event($tx, $tx->status, $tx->status, $by, $note, $data);
+    }
+
+    /**
+     * One line of the timeline. A request's line also keeps, in Bangla, what the
+     * answer means and what to do (data.bn), as it was at that moment.
+     */
     protected function event(Transaction $tx, ?string $from, string $to, ?User $by, ?string $note = null, array $data = []): void
     {
+        $becameSuccess = $to === Transaction::SUCCESSFUL && $from !== Transaction::SUCCESSFUL;
+        if ($tx->kind === 'request' && ! $becameSuccess && ! isset($data['bn'])) {
+            $stuck = $from !== $to && in_array($to, [Transaction::FAILED, Transaction::REVIEW], true) ? $to : null;
+            if ($bn = ResponseGuide::explain($stuck, $note, $data['reason'] ?? null, $data['response'] ?? null)) {
+                $data['bn'] = ['what' => $bn['what'], 'todo' => $bn['todo']];
+            }
+        }
+
         TransactionEvent::create([
             'transaction_id' => $tx->id,
             'from_status' => $from,
