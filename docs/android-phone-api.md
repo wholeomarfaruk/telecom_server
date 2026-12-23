@@ -329,6 +329,32 @@ app), the server sends a normal `job.assign` with `"transaction": null`, `"purpo
 and the wallet's `check_balance` steps. Run it like any job and send `app-job-result` with
 `balance` (or the screen in `response`): the server compares it with the SMS.
 
+### Shared receipt: `POST /phone/proof`
+
+Staff press **Share** on a wallet app receipt (bKash's share picture) — or share a screenshot
+from the gallery — and pick **Send to Telecom server**. The app copies the picture, reads it on
+the phone with ML Kit text recognition (free, offline; English letters and digits only, so the
+TrxID and the numbers) and sends it, multipart:
+
+| field | |
+|---|---|
+| `image` | the picture (≤ 8 MB) — or no picture when only text was shared |
+| `id` | the phone's id for it: sent again = duplicate |
+| `package` | the app that shared it (`Activity.getReferrer()`), e.g. `com.bKash.customerapp` |
+| `text` | text the app shared with it (`EXTRA_TEXT`) |
+| `ocr` | the picture's text read on the phone (ML Kit) |
+| `shared_at` | ms since epoch |
+
+```json
+{ "ok": true, "status": "stored", "proof_id": 12 }
+```
+
+`status` is `stored` or `duplicate` (same id, or the same picture again). Nothing is booked:
+the receipt waits in POS → **Shared receipts**; "Add entry" reads the picture in the browser
+(Tesseract, Bangla + English) and staff confirm with their PIN. A TrxID already in the list
+(found in `ocr` / `text`) links the receipt to that entry straight away. Not sent yet (offline):
+kept in `files/proof_outbox/` and sent with the SMS outbox. 422 = dropped (not a picture, or empty).
+
 ### Wallet balance: `POST /phone/balance`
 
 Send it whenever the phone learns a wallet's balance (after a recharge, from an SMS, or

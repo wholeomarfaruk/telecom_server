@@ -34,6 +34,7 @@ Route::prefix('phone')->middleware(['auth:sanctum', 'app.device'])->group(functi
         Route::post('/received', [AgentController::class, 'ack']);   // HTTP fallback for app-received
         Route::post('/balance', [AgentController::class, 'balance']); // same as socket app-balance
         Route::post('/sms', [AgentController::class, 'sms']);         // same as socket app-sms
+        Route::post('/proof', [AgentController::class, 'proof'])->middleware('throttle:30,1'); // a wallet app receipt shared to the app
         Route::post('/job-result', [AgentController::class, 'jobResult']); // same as socket app-job-result
         Route::post('/job-status', [AgentController::class, 'jobStatus']); // same as socket app-job-status
         Route::post('/pause', [AgentController::class, 'pause']);          // { paused: true|false } — no new jobs while paused

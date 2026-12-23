@@ -117,9 +117,7 @@ class ServiceRouter
         if (! $product->is_active) {
             $reasons[] = 'Service is off';
         }
-        if ($product->min_amount !== null && $amount < (float) $product->min_amount) {
-            $reasons[] = 'Below minimum ৳' . number_format((float) $product->min_amount);
-        }
+        // The product's minimum is for the customer panel only (checked when the request is made).
         if ($product->max_amount !== null && $amount > (float) $product->max_amount) {
             $reasons[] = 'Above maximum ৳' . number_format((float) $product->max_amount);
         }

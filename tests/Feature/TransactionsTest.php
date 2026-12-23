@@ -107,7 +107,7 @@ class TransactionsTest extends TestCase
         $this->assertSame('-', $tx->direction);
         $this->assertStringStartsWith('TX', $tx->reference);
 
-        foreach ([[500, '12345'], [10, '01811222333'], [99999, '01811222333']] as [$amount, $number]) {
+        foreach ([[500, '12345'], [99999, '01811222333']] as [$amount, $number]) {
             try {
                 $this->request($amount, $number);
                 $this->fail("Accepted {$number} / {$amount}");
@@ -115,6 +115,9 @@ class TransactionsTest extends TestCase
                 $this->assertTrue(true);
             }
         }
+
+        // Below the minimum: refused on the customer panel only; staff may send less.
+        $this->assertSame('10.00', $this->request(10)->amount);
     }
 
     // ── Send → phone → result ───────────────────────────────────────────

@@ -52,16 +52,13 @@ class WalletNotices
             return null;
         }
 
-        $wallet = Service::all()->first(fn (Service $w) => in_array($package, self::packagesOf($w), true));
+        $wallet = self::walletOf($package);
         $sender = $wallet ? (SmsGuard::sendersOf($wallet)[0] ?? null) : null;
         if (! $wallet || ! $sender) {
             return null;
         }
 
-        // The SIM with this wallet's account on this phone (the app is logged in to it).
-        $accounts = AgentSimService::with('sim')->where('service_id', $wallet->id)->where('is_active', true)
-            ->whereHas('sim', fn ($q) => $q->where('agent_device_id', $phone->id))->get();
-        $account = $accounts->count() === 1 ? $accounts->first() : $accounts->first(fn ($a) => $a->sim?->slot === (int) ($data['slot'] ?? 0));
+        $account = self::accountOn($phone, $wallet, isset($data['slot']) ? (int) $data['slot'] : null);
         if (! $account) {
             return null;
         }
@@ -70,5 +67,22 @@ class WalletNotices
             'package' => mb_substr($package, 0, 100),
             'data' => ['from' => $sender, 'slot' => $account->sim->slot, 'smsc' => null, 'to' => null] + $data,
         ];
+    }
+
+    /** The wallet whose app this package is (exact match), or null. */
+    public static function walletOf(?string $package): ?Service
+    {
+        $package = trim((string) $package);
+
+        return $package === '' ? null : Service::all()->first(fn (Service $w) => in_array($package, self::packagesOf($w), true));
+    }
+
+    /** The SIM account of this wallet on this phone (the app is logged in to it): the only one, or the one in $slot. */
+    public static function accountOn(AgentDevice $phone, Service $wallet, ?int $slot = null): ?AgentSimService
+    {
+        $accounts = AgentSimService::with('sim')->where('service_id', $wallet->id)->where('is_active', true)
+            ->whereHas('sim', fn ($q) => $q->where('agent_device_id', $phone->id))->get();
+
+        return $accounts->count() === 1 ? $accounts->first() : $accounts->first(fn ($a) => $a->sim?->slot === (int) $slot);
     }
 }

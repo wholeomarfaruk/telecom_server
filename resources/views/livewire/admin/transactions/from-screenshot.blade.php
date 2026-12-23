@@ -4,9 +4,10 @@
     <div x-cloak x-data="{
             open: @entangle('open'),
             busy: false, progress: 0, error: '', preview: null,
-            async readFile(file) {
+            {{-- file: a chosen File, or the URL of a receipt shared from the phone; extra: text shared with it --}}
+            async readFile(file, extra = '', phoneText = '') {
                 if (! file) return;
-                this.preview = URL.createObjectURL(file);
+                this.preview = typeof file === 'string' ? file : URL.createObjectURL(file);
                 this.error = ''; this.busy = true; this.progress = 0;
                 try {
                     if (! window.Tesseract) {
@@ -16,8 +17,16 @@
                             s.onload = ok; s.onerror = bad; document.head.appendChild(s);
                         });
                     }
-                    const r = await window.Tesseract.recognize(file, 'eng+ben', { logger: m => { if (m.status === 'recognizing text') this.progress = Math.round(m.progress * 100); } });
-                    this.$wire.set('text', r.data.text, false);
+                    const log = pass => m => { if (m.status === 'recognizing text') this.progress = Math.round((pass + m.progress) * 50); };
+                    {{-- Two reads: Bangla + English for the labels and money ('eng' alone reads ৳ as 5),
+                         English alone for the TrxID ('eng+ben' turns DLN28QORS4 into digits). --}}
+                    const both = await window.Tesseract.recognize(file, 'eng+ben', { logger: log(0) });
+                    let latin = phoneText || '';
+                    if (! latin) {
+                        try { latin = (await window.Tesseract.recognize(file, 'eng', { logger: log(1) })).data.text; } catch (e) {}
+                    }
+                    this.$wire.set('latin', latin, false);
+                    this.$wire.set('text', both.data.text + (extra ? '\n\n' + extra : ''), false);
                     await this.$wire.readText();
                 } catch (e) {
                     this.error = 'ছবিটা পড়া গেল না — নিচে নিজে লিখে দিন।';
@@ -25,7 +34,7 @@
                     this.busy = false;
                 }
             }
-        }" x-show="open" x-transition class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
+        }" x-on:screenshot-proof.window="readFile($event.detail.url, $event.detail.extra, $event.detail.latin)" x-show="open" x-transition class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
         <div class="w-full max-w-lg max-h-[94vh] overflow-y-auto bg-white rounded-2xl shadow-2xl">
             <div class="px-6 pt-5 pb-2">
                 <h2 class="text-base font-semibold text-gray-900">Add from a wallet app screenshot</h2>
@@ -49,6 +58,15 @@
                     <input type="file" accept="image/*" wire:model="shot" x-on:change="readFile($event.target.files[0])" class="sr-only">
                 </label>
                 @error('shot') <p class="text-xs text-red-500">{{ $message }}</p> @enderror
+                @if ($proofId)
+                    <p class="text-xs text-indigo-700"><i class="bx bx-share-alt"></i> Shared from the phone — kept as the entry's proof.</p>
+                @endif
+                @if ($readBalance !== null || $readAt)
+                    <p class="text-xs text-gray-500" lang="bn">
+                        @if ($readAt) রসিদের সময় {{ \Illuminate\Support\Carbon::parse($readAt)->format('d M, h:i A') }}। @endif
+                        @if ($readBalance !== null) রসিদে নতুন ব্যালেন্স ৳{{ $readBalance }} — শেষ লেনদেন হলে "Set balance" দিয়ে মিলিয়ে নিন। @endif
+                    </p>
+                @endif
 
                 <details class="text-xs" @if (trim($text) !== '') open @endif>
                     <summary class="cursor-pointer text-indigo-600 select-none">Text read from the picture (fix it, or paste an SMS / notification)</summary>
@@ -86,6 +104,7 @@
                     <input wire:model="amount" type="text" inputmode="decimal" placeholder="Amount (৳)" autocomplete="off" class="{{ $input }} text-lg font-bold text-center col-span-2">
                     <input wire:model="number" type="tel" inputmode="numeric" placeholder="{{ $direction === '-' ? 'To number' : 'From number (optional)' }}" autocomplete="off" class="{{ $input }} font-mono">
                     <input wire:model="trx" type="text" placeholder="TrxID" autocomplete="off" class="{{ $input }} font-mono uppercase">
+                    @error('trx') <p class="col-span-2 text-xs text-red-600 font-medium">{{ $message }}</p> @enderror
                     @if ($direction === '-')
                         <input wire:model="fee" type="text" inputmode="decimal" placeholder="Fee / charge (৳)" autocomplete="off" class="{{ $input }}">
                         <select wire:model.live="payment" class="{{ $input }}">

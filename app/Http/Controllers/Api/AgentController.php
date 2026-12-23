@@ -109,6 +109,30 @@ class AgentController extends Controller
         ]);
     }
 
+    /**
+     * Approved phones only: a wallet app receipt shared to the Telecom app (multipart:
+     * image and / or text, package = the app that shared it, id = the phone's id).
+     * It waits in POS → "Shared receipts" for staff; nothing is booked here.
+     */
+    public function proof(Request $request, \App\Services\Agents\SharedProofs $proofs): JsonResponse
+    {
+        $data = $request->validate([
+            'id' => 'nullable|string|max:64',
+            'image' => 'nullable|file|image|max:8192',
+            'text' => 'nullable|string|max:5000',
+            'ocr' => 'nullable|string|max:5000',          // the picture read on the phone (ML Kit)
+            'package' => 'nullable|string|max:100',
+            'shared_at' => 'nullable',
+        ]);
+        if (! $request->hasFile('image') && trim((string) ($data['text'] ?? '')) === '') {
+            return response()->json(['ok' => false, 'code' => 'empty', 'message' => 'Send a picture or text.'], 422);
+        }
+
+        $result = $proofs->record($request->attributes->get('agent'), $data, $request->file('image'));
+
+        return response()->json(['ok' => true, 'status' => $result['status'], 'proof_id' => $result['proof']->id]);
+    }
+
     /** Approved phones only: a wallet balance the phone read (same as socket "app-balance"). */
     public function balance(Request $request, \App\Services\Agents\AgentMessenger $messenger): JsonResponse
     {

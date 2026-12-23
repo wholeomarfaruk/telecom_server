@@ -68,7 +68,7 @@ class TransactionService
             // Token / receipt SMS goes to their own number when none is given.
             $data['contact_number'] = static::contactFor($action->product, (string) $profile->phone) ?? null;
         }
-        $fields = array_merge($this->requestFields($action, $data), $this->customerFields($profile, $data));
+        $fields = array_merge($this->requestFields($action, $data, $channel), $this->customerFields($profile, $data));
 
         return DB::transaction(function () use ($action, $fields, $channel, $by) {
             $tx = Transaction::create([
@@ -225,20 +225,23 @@ class TransactionService
 
     /**
      * A request's checked fields from what was typed (create and edit).
+     * The product's minimum is for the customer panel only (user's rule): staff may
+     * send / book less. Something already done on the wallet app (screenshot) is
+     * booked whatever its amount.
      *
      * @return array<string, mixed>
      */
-    protected function requestFields(ServiceAction $action, array $data): array
+    protected function requestFields(ServiceAction $action, array $data, string $channel = 'admin'): array
     {
         $product = $action->product;
         $amount = round((float) ($data['amount'] ?? 0), 2);
         if ($amount <= 0) {
             throw new TransactionException('Enter an amount.');
         }
-        if ($product->min_amount !== null && $amount < (float) $product->min_amount) {
+        if ($channel === 'customer' && $product->min_amount !== null && $amount < (float) $product->min_amount) {
             throw new TransactionException("Minimum amount is ৳" . number_format((float) $product->min_amount));
         }
-        if ($product->max_amount !== null && $amount > (float) $product->max_amount) {
+        if ($channel !== 'screenshot' && $product->max_amount !== null && $amount > (float) $product->max_amount) {
             throw new TransactionException("Maximum amount is ৳" . number_format((float) $product->max_amount));
         }
 

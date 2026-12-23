@@ -749,7 +749,7 @@ class DeviceAccessAndAgentTest extends TestCase
         $router = app(\App\Services\Routing\ServiceRouter::class);
 
         $this->assertCount(2, $router->candidates($recharge, 50, 'gp')['ready']);
-        $this->assertCount(0, $router->candidates($recharge, 5, 'gp')['ready']);
+        $this->assertCount(2, $router->candidates($recharge, 5, 'gp')['ready']);   // the minimum is checked on the customer panel only
         $this->assertStringContainsString('Above maximum', $router->candidates($recharge, 5000, 'gp')['blocked'][0]['reasons'][0]);
     }
 

@@ -308,6 +308,8 @@
             </div>
         </div>
 
+        @include('livewire.admin.transactions.partials.shared-proofs', ['shared' => $shared])
+
         @include('livewire.admin.transactions.partials.balance-gaps', ['gaps' => $gaps])
 
         {{-- Balances: compact, all at a glance --}}

@@ -5,6 +5,7 @@ namespace App\Livewire\Admin\Transactions;
 use App\Models\AgentSimService;
 use App\Models\BalanceCheck;
 use App\Models\ServiceAction;
+use App\Models\SharedProof;
 use App\Models\Transaction;
 use App\Services\Transactions\ActionPin;
 use App\Services\Transactions\BalanceChecks;
@@ -25,6 +26,9 @@ use Livewire\WithFileUploads;
  *   money out → a request done on the wallet app (same as "Done on the app").
  * A TrxID already in the list is refused, so nothing is booked twice; a wallet
  * SMS that comes later with the same TrxID joins the entry.
+ *
+ * A receipt shared from an agent phone (SharedProof) opens here too: its picture
+ * is read the same way and kept as the entry's proof.
  */
 class FromScreenshot extends Component
 {
@@ -35,6 +39,16 @@ class FromScreenshot extends Component
     public $shot = null;
 
     public string $text = '';
+
+    /** The same picture read with English only (better at the TrxID). */
+    public string $latin = '';
+
+    public ?int $proofId = null;
+
+    /** Shown under the form: what else the picture says. */
+    public ?string $readBalance = null;
+
+    public ?string $readAt = null;
 
     public string $accountId = '';
 
@@ -61,11 +75,13 @@ class FromScreenshot extends Component
     public ?int $checkId = null;
 
     #[On('open-screenshot')]
-    public function start(?int $accountId = null, ?string $direction = null, ?string $amount = null, ?int $checkId = null, ?string $text = null): void
+    public function start(?int $accountId = null, ?string $direction = null, ?string $amount = null, ?int $checkId = null, ?string $text = null, ?int $proofId = null): void
     {
         abort_unless(auth()->user()->can('transaction.manage'), 403);
         $this->resetValidation();
-        $this->reset(['shot', 'text', 'actionId', 'amount', 'number', 'trx', 'fee', 'charged', 'note', 'pin', 'checkId']);
+        $this->reset(['shot', 'text', 'latin', 'actionId', 'amount', 'number', 'trx', 'fee', 'charged', 'note', 'pin', 'checkId', 'proofId', 'readBalance', 'readAt']);
+        $proof = $proofId ? SharedProof::where('status', SharedProof::NEW)->find($proofId) : null;
+        $accountId = $proof?->agent_sim_service_id ?? $accountId;
         $this->payment = 'paid';
         $this->accountId = (string) ($accountId ?? $this->accounts()->first()?->id ?? '');
         $this->direction = in_array($direction, ['+', '-'], true) ? $direction : '-';
@@ -75,6 +91,18 @@ class FromScreenshot extends Component
             $this->text = $text;
             $this->readText();
         }
+        if ($proof) {
+            $this->proofId = $proof->id;
+            if ($proof->path) {
+                // The browser reads the picture, then calls readText().
+                // The phone's ML Kit text stands in for the English-only pass (it's better at the TrxID).
+                $this->dispatch('screenshot-proof', url: $proof->url(), extra: (string) $proof->text, latin: (string) $proof->ocr_text);
+            } elseif ($proof->text) {
+                $this->text = $proof->text;
+                $this->latin = (string) $proof->ocr_text;
+                $this->readText();
+            }
+        }
         $this->open = true;
     }
 
@@ -82,7 +110,8 @@ class FromScreenshot extends Component
     public function readText(): void
     {
         $account = AgentSimService::find((int) $this->accountId);
-        $read = app(ScreenshotReader::class)->read($this->text, $account);
+        $read = app(ScreenshotReader::class)->read($this->text, $account, $this->latin);
+        $this->resetValidation('trx');
 
         if ($read['direction']) {
             $this->direction = $read['direction'];
@@ -96,6 +125,23 @@ class FromScreenshot extends Component
             $guess = $this->actionsFor($account)->first(fn (ServiceAction $a) => ScreenshotReader::actionFits($read['kind'],
                 implode(' ', [$a->code, $a->name, $a->product?->code, $a->product?->name, $a->product?->category])));
             $this->actionId = $guess ? (string) $guess->id : $this->actionId;
+        }
+        $this->readBalance = $read['balance'] !== null ? \App\Models\Product::amountText((float) $read['balance']) : null;
+        $this->readAt = $read['at'];
+
+        $trx = strtoupper(trim($this->trx));
+        if ($trx !== '' && ($same = Transaction::where('trx_id', $trx)->first())) {
+            $this->addError('trx', "TrxID {$trx} is already in the list ({$same->reference}) — nothing to add.");
+        }
+
+        // Money moved without an SMS and this receipt is that amount: link it, so saving sorts the gap out.
+        $amount = (float) str_replace([',', '৳', ' '], '', $this->amount);
+        if (! $this->checkId && $account && $amount > 0) {
+            $withFee = $amount + (float) ($read['fee'] ?? 0);
+            $this->checkId = BalanceCheck::where('agent_sim_service_id', $account->id)->whereIn('status', BalanceCheck::OPEN)
+                ->where('created_at', '>=', now()->subDays(3))->latest('id')->get()
+                ->first(fn (BalanceCheck $c) => ($this->direction === '-' ? (float) $c->gap < 0 : (float) $c->gap > 0)
+                    && (abs(abs((float) $c->gap) - $withFee) < 0.01 || abs(abs((float) $c->gap) - $amount) < 0.01))?->id;
         }
     }
 
@@ -125,9 +171,13 @@ class FromScreenshot extends Component
             if ($trx !== '' && ($same = Transaction::where('trx_id', $trx)->first())) {
                 throw new TransactionException("TrxID {$trx} is already in the list ({$same->reference}).");
             }
+            $proof = $this->proofId ? SharedProof::find($this->proofId) : null;
+            if ($proof && $proof->status !== SharedProof::NEW) {
+                throw new TransactionException('This shared receipt was already handled.');
+            }
             app(ActionPin::class)->verify($user, $this->pin);
 
-            $tx = DB::transaction(function () use ($transactions, $user, $account, $amount, $trx, $fee) {
+            $tx = DB::transaction(function () use ($transactions, $user, $account, $amount, $trx, $fee, $proof) {
                 if ($this->direction === '+') {
                     $tx = $transactions->createManualMoneyIn($account, ['amount' => $amount, 'number' => $this->number, 'trx_id' => $trx, 'note' => $this->note], $user, $this->pin);
                 } else {
@@ -138,13 +188,18 @@ class FromScreenshot extends Component
                     $tx = $transactions->markDoneByHand($tx, $user, $this->pin, $this->payment, $charged, $account->id, $trx ?: null, $fee);
                 }
 
-                $proof = $this->shot ? $this->shot->store('proofs/' . now()->format('Y/m'), 'public') : null;
-                if ($proof) {
-                    $tx->update(['proof_path' => $proof]);
+                $path = $this->shot ? $this->shot->store('proofs/' . now()->format('Y/m'), 'public') : $proof?->path;
+                if ($path) {
+                    $tx->update(['proof_path' => $path]);
                 }
-                $transactions->addNote($tx, $proof ? 'Made from a wallet app screenshot' : 'Made from pasted wallet text', array_filter([
+                $transactions->addNote($tx, match (true) {
+                    (bool) $this->shot => 'Made from a wallet app screenshot',
+                    (bool) $proof => 'Made from a receipt shared from the phone',
+                    default => 'Made from pasted wallet text',
+                } . ($this->readAt ? " (time on the receipt {$this->readAt})" : ''), array_filter([
                     'response' => trim($this->text) !== '' ? mb_substr($this->text, 0, 2000) : null,
                 ]), $user);
+                $proof?->update(['status' => SharedProof::USED, 'transaction_id' => $tx->id, 'handled_by' => $user->id, 'handled_at' => now()]);
 
                 return $tx;
             });

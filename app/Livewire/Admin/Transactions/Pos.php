@@ -701,6 +701,14 @@ class Pos extends Component
         app(\App\Services\Transactions\BalanceChecks::class)->explain(\App\Models\BalanceCheck::findOrFail($id), auth()->user(), 'Sorted by hand');
     }
 
+    /** A receipt shared from a phone that needs no entry (already added, not ours …). */
+    public function ignoreProof(int $id): void
+    {
+        $this->manage();
+        \App\Models\SharedProof::whereKey($id)->where('status', \App\Models\SharedProof::NEW)
+            ->update(['status' => \App\Models\SharedProof::IGNORED, 'handled_by' => auth()->id(), 'handled_at' => now()]);
+    }
+
     public function openBalance(int $accountId): void
     {
         $this->manage();
@@ -1013,6 +1021,10 @@ class Pos extends Component
             'gaps' => \App\Models\BalanceCheck::with(['account.service', 'account.sim.agentDevice'])
                 ->whereIn('status', [...\App\Models\BalanceCheck::OPEN, \App\Models\BalanceCheck::PENDING])
                 ->where('created_at', '>=', now()->subDays(3))->latest('id')->limit(10)->get(),
+            'shared' => auth()->user()->can('transaction.manage')
+                ? \App\Models\SharedProof::with(['account.service', 'device:id,nickname'])->where('status', \App\Models\SharedProof::NEW)
+                    ->where('created_at', '>=', now()->subDays(7))->latest('id')->limit(10)->get()
+                : collect(),
             'drawerData' => $this->drawerData(),
             'edit' => $this->editData(),
             'actAccounts' => $this->actModal && $this->actType === 'done' && $this->actId
