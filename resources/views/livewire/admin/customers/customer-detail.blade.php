@@ -352,11 +352,48 @@
                 </div>
 
                 @if ($faceTablet)
-                    <div class="p-6 text-center">
-                        <i class="bx bx-loader-alt bx-spin text-3xl text-indigo-500"></i>
-                        <p class="mt-2 text-sm font-medium text-gray-800">Waiting for the tablet…</p>
-                        <p class="text-xs text-gray-500">The customer stands in front of the counter tablet and looks at it. It saves by itself (up to 3 minutes).</p>
-                        <button type="button" wire:click="closeFace" class="mt-4 px-4 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg">Cancel</button>
+                    {{-- The tablet's camera, live: press Capture when the face is clear --}}
+                    <div wire:ignore wire:key="face-live-{{ $faceTablet }}" class="p-4"
+                        x-data="{
+                            url: @js(route('admin.customers.faces.live', $faceTablet)), src: null, state: null, shooting: false, stale: false, gone: false, timer: null,
+                            init() { this.tick() },
+                            destroy() { this.gone = true; clearTimeout(this.timer) },
+                            async tick() {
+                                if (this.gone) return;
+                                try {
+                                    const d = await (await fetch(this.url, { headers: { Accept: 'application/json' }, cache: 'no-store' })).json();
+                                    if (d.gone) { this.gone = true; return }
+                                    if (d.frame) this.src = d.frame;
+                                    this.state = d.state; this.shooting = d.shooting;
+                                    this.stale = d.age === null || d.age > 3000;
+                                } catch (e) { this.stale = true }
+                                this.timer = setTimeout(() => this.tick(), 400);
+                            },
+                            get message() {
+                                if (!this.src) return 'Opening the tablet camera… (the tablet must be on its first screen)';
+                                if (this.stale) return 'The tablet stopped sending — is it still on?';
+                                if (!this.shooting) return 'Press Capture when the face is clear';
+                                const got = /^ok:(\d)/.exec(this.state || '');
+                                if (got) return 'Reading the face… ' + got[1] + ' of 3';
+                                return ({ none: 'No face — customer looks at the tablet', far: 'Customer comes a little closer', turned: 'Customer looks straight', unclear: 'Customer holds still' })[this.state] || 'Reading the face…';
+                            },
+                        }">
+                        <div class="relative mx-auto w-full max-w-xs aspect-[4/3] rounded-xl overflow-hidden bg-gray-900">
+                            <img x-show="src" :src="src" alt="" class="w-full h-full object-cover -scale-x-100">
+                            <div x-show="!src" class="absolute inset-0 flex items-center justify-center text-gray-500"><i class="bx bx-loader-alt bx-spin text-3xl"></i></div>
+                            <span class="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/60 text-[11px] font-medium text-white">
+                                <span class="w-2 h-2 rounded-full" :class="src && !stale ? 'bg-red-500 animate-pulse' : 'bg-gray-400'"></span> Live
+                            </span>
+                        </div>
+                        <p class="mt-3 text-center text-sm font-medium" :class="stale || (shooting && state && !state.startsWith('ok')) ? 'text-amber-700' : 'text-gray-800'" x-text="message"></p>
+                        <div class="mt-3 flex justify-center gap-2">
+                            <button type="button" wire:click="closeFace" class="px-4 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg">Cancel</button>
+                            <button type="button" @click="shooting = true; $wire.shootTablet()" :disabled="!src || stale || shooting"
+                                class="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50">
+                                <i class="bx bx-camera"></i> <span x-text="shooting ? 'Capturing…' : 'Capture'"></span>
+                            </button>
+                        </div>
+                        <p class="mt-2 text-center text-xs text-gray-400">Only the face saved at the end is kept. The camera turns off when you close this (or after 3 minutes).</p>
                     </div>
                 @else
                     <div wire:ignore class="p-4"
@@ -397,7 +434,7 @@
 
                     @if ($tablets->isNotEmpty())
                         <div class="px-4 pb-4">
-                            <p class="text-xs font-medium text-gray-500 mb-2">Or the customer stands in front of the counter tablet:</p>
+                            <p class="text-xs font-medium text-gray-500 mb-2">Or the customer stands in front of a counter tablet (you see its camera here):</p>
                             <div class="flex flex-wrap gap-2">
                                 @foreach ($tablets as $t)
                                     <button type="button" wire:click="askTablet({{ $t->id }})" class="inline-flex items-center gap-1.5 px-3 py-2 text-sm text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50">

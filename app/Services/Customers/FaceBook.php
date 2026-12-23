@@ -364,11 +364,54 @@ class FaceBook
     public static function cancelAsk(int $tabletUserId): void
     {
         Cache::forget("faces:ask:{$tabletUserId}");
+        Cache::forget("faces:frame:{$tabletUserId}");
+        Cache::forget("faces:shoot:{$tabletUserId}");
+    }
+
+    // ── Live view: the tablet's camera on the staff's screen ────────────
+    // While asked, the tablet sends a small frame every moment; the staff
+    // watch it and press Capture. Frames live a few seconds in the cache,
+    // never on disk: only the face saved at the end is kept.
+
+    public static function putFrame(int $tabletUserId, string $frame, ?string $state): void
+    {
+        Cache::put("faces:frame:{$tabletUserId}", ['frame' => $frame, 'state' => $state, 'at' => now()->getTimestampMs()], now()->addSeconds(10));
+    }
+
+    /** @return array{frame: string, state: ?string, at: int}|null */
+    public static function frame(int $tabletUserId): ?array
+    {
+        return Cache::get("faces:frame:{$tabletUserId}");
+    }
+
+    /** Staff pressed Capture: the tablet reads the face now. */
+    public static function shoot(int $tabletUserId): void
+    {
+        if (static::tabletAsk($tabletUserId)) {
+            Cache::put("faces:shoot:{$tabletUserId}", true, now()->addMinutes(3));
+        }
+    }
+
+    public static function shooting(int $tabletUserId): bool
+    {
+        return (bool) Cache::get("faces:shoot:{$tabletUserId}");
     }
 
     /** The counter tablets (customer panel accounts). */
     public static function tablets(): Collection
     {
         return User::role('customer')->orderBy('name')->get(['id', 'name']);
+    }
+
+    /** The tablets this staff may use: their own shop's (the owner: all). */
+    public static function tabletsFor(User $staff): Collection
+    {
+        $tablets = static::tablets();
+        if (\App\Services\Shops\Shops::seesAll($staff)) {
+            return $tablets;
+        }
+        $mine = \App\Services\Shops\Shops::allowedIds($staff);
+
+        return $tablets->filter(fn (User $t) => array_intersect(\App\Services\Shops\Shops::allowedIds($t), $mine) !== [])->values();
     }
 }

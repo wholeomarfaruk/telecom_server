@@ -86,6 +86,7 @@ Route::prefix('customers')->name('customers.')->group(function () {
     Route::get('/', App\Livewire\Admin\Customers\CustomerList::class)->name('index');
     Route::get('/faces', App\Livewire\Admin\Customers\FaceApprovals::class)->name('faces');   // new faces from the customer panel: link to a customer
     Route::get('/faces/{face}/photo', App\Http\Controllers\Admin\CustomerFacePhotoController::class)->whereNumber('face')->name('faces.photo');
+    Route::get('/faces/live/{tablet}', [App\Http\Controllers\FaceLiveController::class, 'view'])->whereNumber('tablet')->middleware('throttle:400,1')->name('faces.live');
     Route::get('/{profile}', App\Livewire\Admin\Customers\CustomerDetail::class)->name('show');
 });
 

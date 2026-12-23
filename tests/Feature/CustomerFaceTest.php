@@ -193,12 +193,31 @@ class CustomerFaceTest extends TestCase
         $page = Livewire::actingAs($this->admin)->test(CustomerDetail::class, ['profile' => $karim])
             ->call('openFace')->call('askTablet', $this->kiosk->id)->assertSet('faceTablet', $this->kiosk->id);
         $ask = FaceBook::tabletAsk($this->kiosk->id);
-        Livewire::actingAs($this->kiosk)->test(Panel::class)->assertSee('স্টাফ চেহারা সেভ করছেন')
+
+        // Its camera, live on the staff's screen: frames go through the cache only.
+        $live = route('admin.customers.faces.live', $this->kiosk->id);
+        // Tablet and staff are different browsers (each session is locked to its panel).
+        $as = function (User $u) { $this->flushSession(); return $this->actingAs($u); };
+        $as($this->admin)->getJson($live)->assertJson(['frame' => null, 'shooting' => false]);
+        $as($this->kiosk)->postJson(route('customer.face.frame'), ['token' => 'wrong', 'frame' => 'data:image/jpeg;base64,AAAA'])->assertJson(['stop' => true]);
+        $as($this->kiosk)->postJson(route('customer.face.frame'), ['token' => $ask['token'], 'frame' => 'data:image/jpeg;base64,AAAA'])->assertJson(['shoot' => false]);
+        $as($this->admin)->getJson($live)->assertJson(['frame' => 'data:image/jpeg;base64,AAAA']);
+        $other = User::factory()->create();
+        $other->assignRole('superadmin');
+        $other->panels()->attach(1);
+        $as($other)->getJson($live)->assertJson(['gone' => true]);   // only who asked sees it
+        $page->call('shootTablet');
+        $as($this->kiosk)->postJson(route('customer.face.frame'), ['token' => $ask['token'], 'frame' => 'data:image/jpeg;base64,AAAA', 'state' => 'far'])->assertJson(['shoot' => true]);
+        $as($this->admin)->getJson($live)->assertJson(['state' => 'far', 'shooting' => true]);
+
+        Livewire::actingAs($this->kiosk)->test(Panel::class)->assertSee('Camera on')->assertSee('স্টাফ চেহারা সেভ করছেন')
             ->call('enrollFace', 'wrong-token', [$this->face(1)], null)
             ->call('enrollFace', $ask['token'], [$this->face(1, 0.03)], $this->photo());
         $this->assertNull(FaceBook::tabletAsk($this->kiosk->id));
         $this->assertSame(4, CustomerFace::where('profile_id', $karim->id)->count());
-        $page->call('checkTablet')->assertSet('faceTablet', null);
+        $as($this->kiosk)->postJson(route('customer.face.frame'), ['token' => $ask['token'], 'frame' => 'data:image/jpeg;base64,AAAA'])->assertJson(['stop' => true]);
+        $this->assertNull(FaceBook::frame($this->kiosk->id), 'no frame kept after');
+        $page->call('checkTablet')->assertSet('faceTablet', null)->assertDispatched('toast', fn ($n, $p) => str_contains($p[0]['message'] ?? '', 'Face saved'));
 
         Livewire::actingAs($this->admin)->test(CustomerDetail::class, ['profile' => $karim])->call('forgetFaces');
         $this->assertSame(0, CustomerFace::where('profile_id', $karim->id)->count());

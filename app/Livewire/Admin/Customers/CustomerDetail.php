@@ -59,7 +59,8 @@ class CustomerDetail extends Component
 
     // Face (the customer panel's camera knows them: quick requests)
     public bool $faceModal = false;
-    public ?int $faceTablet = null;   // asked this tablet to capture; waiting
+    public ?int $faceTablet = null;   // asked this tablet to capture; its camera is live here
+    public int $faceBefore = 0;       // newest face id before asking it (did it save one?)
 
     public function mount(Profile $profile): void
     {
@@ -107,13 +108,23 @@ class CustomerDetail extends Component
         $this->dispatch('toast', ['type' => 'success', 'message' => 'Face saved: the tablet will know ' . $this->profile->display_name]);
     }
 
-    /** The counter tablet captures it (the customer stands in front of it). */
+    /** The counter tablet's camera, live here (the customer stands in front of it). */
     public function askTablet(int $userId): void
     {
         $this->faceEdit();
-        abort_unless(FaceBook::tablets()->contains('id', $userId), 404);
+        abort_unless(FaceBook::tabletsFor(auth()->user())->contains('id', $userId), 404);
         FaceBook::askTablet($userId, $this->profile, auth()->user());
         $this->faceTablet = $userId;
+        $this->faceBefore = (int) CustomerFace::where('profile_id', $this->profile->id)->max('id');
+    }
+
+    /** Staff see the customer well on the live view: the tablet reads the face now. */
+    public function shootTablet(): void
+    {
+        $this->faceEdit();
+        if ($this->faceTablet) {
+            FaceBook::shoot($this->faceTablet);
+        }
     }
 
     /** Polled while the tablet is asked: done when its ask is gone. */
@@ -122,7 +133,10 @@ class CustomerDetail extends Component
         if ($this->faceTablet && ! FaceBook::tabletAsk($this->faceTablet)) {
             $this->faceTablet = null;
             $this->faceModal = false;
-            $this->dispatch('toast', ['type' => 'success', 'message' => 'Tablet finished. Faces saved: ' . CustomerFace::where('profile_id', $this->profile->id)->count()]);
+            $now = (int) CustomerFace::where('profile_id', $this->profile->id)->max('id');
+            $this->dispatch('toast', $now > $this->faceBefore
+                ? ['type' => 'success', 'message' => 'Face saved: the tablet will know ' . $this->profile->display_name]
+                : ['type' => 'warning', 'message' => 'The tablet closed it (cancelled or 3 minutes passed). Nothing saved.']);
         }
     }
 
@@ -376,7 +390,7 @@ class CustomerDetail extends Component
             'hasPin' => app(ActionPin::class)->isSet(auth()->user()),
             'faces' => CustomerFace::where('profile_id', $this->profile->id)->where('status', CustomerFace::APPROVED)
                 ->orderByDesc('id')->get(['id', 'photo_path', 'source', 'matches', 'last_matched_at', 'updated_at']),
-            'tablets' => $this->faceModal ? FaceBook::tablets() : collect(),
+            'tablets' => $this->faceModal ? FaceBook::tabletsFor(auth()->user()) : collect(),
             'faceOn' => FaceBook::enabled(),
         ])->layout('layouts.admin.admin');
     }

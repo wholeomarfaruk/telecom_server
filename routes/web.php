@@ -18,6 +18,8 @@ Route::middleware('guest')
 // are sent to their own home (PanelMiddleware).
 Route::middleware(['auth', 'panel:customer'])->group(function () {
     Route::get('/', \App\Livewire\Customer\Panel::class)->name('customer.home');
+    // While staff capture a face from this tablet: its camera frames to their screen.
+    Route::post('/face/frame', [\App\Http\Controllers\FaceLiveController::class, 'frame'])->middleware('throttle:400,1')->name('customer.face.frame');
 });
 Route::redirect('/customer', '/');
 

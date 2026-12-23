@@ -300,11 +300,13 @@
         </div>
     @endif
 
-    {{-- Staff asked (from the customer's page) to save a customer's face on this tablet. --}}
+    {{-- Staff asked (from the customer's page) to save a customer's face on this tablet:
+         the camera is live on their screen, they press Capture, then this tablet reads the face. --}}
     @if ($ask)
         <div id="face-ask" wire:key="ask-{{ $ask['token'] }}"
             x-data="{
-                token: @js($ask['token']), own: false, codes: [], photo: null, why: null, done: false, timer: null, message: 'ক্যামেরার দিকে সোজা তাকান',
+                token: @js($ask['token']), url: @js(route('customer.face.frame')), own: false, codes: [], photo: null, why: null,
+                shooting: false, done: false, timer: null, sendTimer: null, canvas: null, message: 'স্টাফ আপনার চেহারা সেভ করছেন',
                 async init() {
                     for (let i = 0; i < 100 && !window.FaceKit; i++) await new Promise(r => setTimeout(r, 200));
                     try {
@@ -312,10 +314,34 @@
                         const shared = document.getElementById('face-cam')?.srcObject;
                         if (shared) { this.$refs.v.srcObject = shared; await this.$refs.v.play().catch(() => {}) }
                         else { await FaceKit.start(this.$refs.v); this.own = true }
-                        this.loop();
+                        this.send();
                     } catch (e) { this.message = 'ক্যামেরা চালু হয়নি'; this.why = 'camera' }
                 },
-                destroy() { clearTimeout(this.timer); if (this.own) FaceKit.stop(this.$refs.v) },
+                destroy() { this.done = true; clearTimeout(this.timer); clearTimeout(this.sendTimer); if (this.own) FaceKit.stop(this.$refs.v) },
+                frame() {
+                    const v = this.$refs.v;
+                    if (!v || !v.videoWidth) return null;
+                    this.canvas ??= document.createElement('canvas');
+                    this.canvas.width = 320;
+                    this.canvas.height = Math.round(320 * v.videoHeight / v.videoWidth);
+                    this.canvas.getContext('2d').drawImage(v, 0, 0, this.canvas.width, this.canvas.height);
+                    return this.canvas.toDataURL('image/jpeg', 0.6);
+                },
+                // A frame to the staff's screen; the answer says when they pressed Capture.
+                async send() {
+                    if (this.done) return;
+                    try {
+                        const r = await fetch(this.url, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]')?.content ?? '' },
+                            body: JSON.stringify({ token: this.token, frame: this.frame(), state: this.shooting ? (this.why || 'ok:' + this.codes.length) : null }),
+                        });
+                        const d = await r.json();
+                        if (d.stop) { this.done = true; return }
+                        if (d.shoot && !this.shooting) { this.shooting = true; this.loop() }
+                    } catch (e) {}
+                    this.sendTimer = setTimeout(() => this.send(), 400);
+                },
                 async loop() {
                     if (this.done) return;
                     const r = await FaceKit.read(this.$refs.v, { minSize: 0.22 }).catch(() => ({ ok: false, why: 'none' }));
@@ -333,20 +359,23 @@
                     }
                     this.timer = setTimeout(() => this.loop(), r.ok ? 700 : 400);
                 },
-                cancel() { this.done = true; clearTimeout(this.timer); $wire.skipAsk(this.token) },
+                cancel() { this.done = true; clearTimeout(this.timer); clearTimeout(this.sendTimer); $wire.skipAsk(this.token) },
             }"
-            class="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-6" role="dialog">
-            <div class="w-full max-w-sm rounded-3xl bg-white p-6 text-center shadow-2xl">
-                <p class="text-sm font-medium text-gray-500">স্টাফ চেহারা সেভ করছেন</p>
-                <p class="mt-1 text-2xl font-bold text-gray-900 truncate">{{ $ask['name'] }}</p>
-                <div wire:ignore class="relative mx-auto mt-4 w-56 h-56 rounded-full overflow-hidden bg-gray-900 ring-4" :class="done ? 'ring-emerald-500' : 'ring-indigo-200'">
+            class="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-6" role="dialog">
+            <div class="w-full max-w-xs rounded-3xl bg-white p-5 text-center shadow-2xl">
+                <p class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-50 text-sm font-semibold text-red-600">
+                    <span class="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"></span> Camera on
+                </p>
+                <p class="mt-2 text-sm text-gray-500">স্টাফ চেহারা সেভ করছেন</p>
+                <p class="text-xl font-bold text-gray-900 truncate">{{ $ask['name'] }}</p>
+                <div wire:ignore class="relative mx-auto mt-3 w-32 h-32 rounded-full overflow-hidden bg-gray-900 ring-4" :class="done ? 'ring-emerald-500' : (shooting ? 'ring-indigo-400' : 'ring-gray-200')">
                     <video x-ref="v" class="w-full h-full object-cover -scale-x-100" autoplay muted playsinline></video>
                 </div>
-                <p class="mt-4 text-lg font-semibold" :class="why ? 'text-amber-600' : 'text-gray-800'" x-text="message"></p>
-                <div class="mt-3 flex justify-center gap-2">
+                <p class="mt-3 text-base font-semibold" :class="why ? 'text-amber-600' : 'text-gray-800'" x-text="shooting || why === 'camera' ? message : 'ক্যামেরার দিকে তাকান'"></p>
+                <div x-show="shooting" class="mt-2 flex justify-center gap-2">
                     <template x-for="n in 3"><span class="w-3 h-3 rounded-full" :class="codes.length >= n ? 'bg-emerald-500' : 'bg-gray-200'"></span></template>
                 </div>
-                <button type="button" @click="cancel()" class="mt-5 w-full py-3 rounded-2xl border-2 border-gray-200 text-gray-600 text-base font-medium">বাতিল</button>
+                <button type="button" @click="cancel()" class="mt-4 w-full py-2.5 rounded-2xl border-2 border-gray-200 text-gray-600 text-base font-medium">বাতিল</button>
             </div>
         </div>
     @endif
