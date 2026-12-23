@@ -149,6 +149,13 @@
                     @endif
                 </div>
                 <input wire:model="note" type="text" placeholder="Note (optional)" class="{{ $input }}">
+                @if ($shops->isNotEmpty())
+                    {{-- Looking at all shops: whose entry is it --}}
+                    <select wire:model="shopId" class="{{ $input }}">
+                        <option value="">Which shop? (you are looking at all shops)</option>
+                        @foreach ($shops as $s) <option value="{{ $s->id }}">{{ $s->name }}</option> @endforeach
+                    </select>
+                @endif
                 <input wire:model="pin" type="text" inputmode="numeric" autocomplete="off" data-lpignore="true" data-1p-ignore maxlength="6" placeholder="Action PIN" style="-webkit-text-security: disc"
                     class="{{ $input }} text-center font-mono text-lg tracking-[0.5em]">
                 @error('pin') <p class="text-xs text-red-500 text-center">{{ $message }}</p> @enderror

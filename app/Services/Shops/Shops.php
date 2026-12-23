@@ -26,6 +26,24 @@ class Shops
     /** @var array<string, mixed> per-request memo */
     protected static array $memo = [];
 
+    /** A shop picked for one action (in a form) while looking at all shops. */
+    protected static ?int $using = null;
+
+    /** Run $do as if $shopId were picked at the top (only a shop the user may work in). */
+    public static function using(int $shopId, callable $do): mixed
+    {
+        if (! static::allowed(auth()->user())->contains('id', $shopId)) {
+            throw new \App\Services\Transactions\TransactionException('Choose the shop.');
+        }
+        $before = static::$using;
+        static::$using = $shopId;
+        try {
+            return $do();
+        } finally {
+            static::$using = $before;
+        }
+    }
+
     public static function flush(): void
     {
         static::$memo = [];
@@ -78,6 +96,9 @@ class Shops
      */
     public static function id(): ?int
     {
+        if (static::$using !== null) {
+            return static::$using;
+        }
         $user = auth()->user();
         if (! $user) {
             return null;

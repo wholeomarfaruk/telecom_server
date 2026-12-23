@@ -25,6 +25,8 @@ class ProductSeeder extends Seeder
             ['code' => 'cash_out_received', 'name' => 'Cash Out Received', 'category' => 'money_transfer'],
             // Customer sent money to our PERSONAL number; we give cash (minus what we keep).
             ['code' => 'send_money_received', 'name' => 'Send Money Received', 'category' => 'money_transfer'],
+            // An agent cashed in to our PERSONAL number ("Cash In Tk 500.00 from 01605…").
+            ['code' => 'cash_in_received', 'name' => 'Cash In Received', 'category' => 'money_transfer'],
             // Customer gives an agent number; our PERSONAL SIM cashes out to it.
             ['code' => 'bkash_agent_cashout', 'name' => 'bKash Agent Cashout', 'category' => 'money_transfer', 'account_types' => ['agent'], 'default_account_type' => 'agent'],
             ['code' => 'nagad_agent_cashout', 'name' => 'Nagad Agent Cashout', 'category' => 'money_transfer', 'account_types' => ['agent'], 'default_account_type' => 'agent'],

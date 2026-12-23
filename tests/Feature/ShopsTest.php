@@ -527,4 +527,34 @@ class ShopsTest extends TestCase
         // Staff see their shop's fund on the POS.
         Livewire::actingAs($this->staff)->test(Pos::class)->assertSee('Fund')->assertSee('৳2,500.00');
     }
+
+    public function test_an_agents_cash_in_to_our_personal_sim_waits_to_be_settled(): void
+    {
+        auth()->logout();
+        app(IncomingSms::class)->record($this->phone, ['slot' => 1, 'from' => 'bKash', 'received_at' => now()->timestamp,
+            'body' => 'Cash In Tk 500.00 from 01605440266 successful. Fee Tk 0.00. Balance Tk 50,500.00. TrxID DLN2A1RS74 at 23/12/2026 21:47. Download App: https://bKa.sh/8app']);
+        $tx = Transaction::cashOuts()->latest('id')->sole();
+        $this->assertSame('cash_in_received', $tx->product?->code);
+        $this->assertSame(Transaction::UNSETTLED, $tx->status);
+        $this->assertSame('01605440266', $tx->customer_number);
+        $this->assertSame(500.0, (float) $tx->amount);
+    }
+
+    public function test_an_entry_made_while_looking_at_all_shops_asks_which_shop(): void
+    {
+        $this->actingAs($this->owner);
+        $this->assertNull(Shops::id());
+        $text = 'Cash In Tk 500.00 from 01605440266 successful. Fee Tk 0.00. Balance Tk 50,500.00. TrxID DLN2A1RS99 at 23/12/2026 21:47.';
+        $form = Livewire::test(\App\Livewire\Admin\Transactions\FromScreenshot::class)
+            ->call('start', $this->bkash->id, null, null, null, $text)
+            ->assertSee('Which shop?')
+            ->set('direction', '+')->set('pin', '1234')->call('save')->assertHasErrors('pin');
+        $this->assertSame(0, Transaction::cashOuts()->count());
+
+        $form->set('shopId', (string) $this->banani->id)->set('pin', '1234')->call('save')->assertHasNoErrors();
+        $tx = Transaction::cashOuts()->latest('id')->sole();
+        $this->assertSame($this->banani->id, $tx->shop_id);
+        $this->assertSame('cash_in_received', $tx->product?->code, 'the service from the SMS rule');
+        $this->assertNull(Shops::id(), 'still looking at all shops');
+    }
 }

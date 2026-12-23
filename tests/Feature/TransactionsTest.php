@@ -386,7 +386,7 @@ class TransactionsTest extends TestCase
         $page->set('name', 'Cash out received')->set('smsWallets', [(string) $bkash->id, (string) $nagad->id])
             ->call('saveSmsRule')->assertHasNoErrors();
         $this->assertSame('Cash out received', $rule->fresh()->name);
-        $this->assertSame(40, (int) $rule->wallets()->where('services.id', $nagad->id)->first()->pivot->sort_order);
+        $this->assertSame(41, (int) $rule->wallets()->where('services.id', $nagad->id)->first()->pivot->sort_order);
         $this->assertSame(10, (int) $rule->wallets()->where('services.id', $bkash->id)->first()->pivot->sort_order, 'bKash order kept');
 
         // Unticked → bKash no longer uses it.

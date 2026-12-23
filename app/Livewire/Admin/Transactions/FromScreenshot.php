@@ -79,6 +79,8 @@ class FromScreenshot extends Component
     public string $note = '';
 
     public string $pin = '';
+    /** The shop it belongs to, when staff look at all shops. */
+    public string $shopId = '';
 
     public ?int $checkId = null;
 
@@ -91,6 +93,7 @@ class FromScreenshot extends Component
         $proof = $proofId ? SharedProof::where('status', SharedProof::NEW)->find($proofId) : null;
         $accountId = $proof?->agent_sim_service_id ?? $accountId;
         $this->payment = 'paid';
+        $this->shopId = (string) (\App\Services\Shops\Shops::id() ?? '');
         $this->accountId = (string) ($accountId ?? $this->accounts()->first()?->id ?? '');
         $this->direction = in_array($direction, ['+', '-'], true) ? $direction : '-';
         $this->amount = $amount ?? '';
@@ -214,14 +217,22 @@ class FromScreenshot extends Component
             if ($proof && $proof->status !== SharedProof::NEW) {
                 throw new TransactionException('This shared receipt was already handled.');
             }
+            if ($this->picksShop() && $this->shopId === '') {
+                throw new TransactionException('Choose the shop it belongs to.');
+            }
             app(ActionPin::class)->verify($user, $this->pin);
 
             // The wallet's balance already counts it: book the entry, keep our balance as it is.
             $kept = $this->counted ? ['balance' => $account->balance, 'balance_updated_at' => $account->balance_updated_at, 'balance_source' => $account->balance_source] : null;
 
-            $tx = DB::transaction(function () use ($transactions, $user, $account, $amount, $trx, $fee, $proof, $kept) {
+            $book = fn () => DB::transaction(function () use ($transactions, $user, $account, $amount, $trx, $fee, $proof, $kept) {
                 if ($this->direction === '+') {
-                    $tx = $transactions->createManualMoneyIn($account, ['amount' => $amount, 'number' => $this->number, 'trx_id' => $trx, 'note' => $this->note], $user, $this->pin);
+                    // The service from the wallet's SMS rule (Cash In Received, Send Money Received …).
+                    $rule = trim($this->text) !== '' && $account->service ? app(\App\Services\Transactions\SmsTransactions::class)->preview($account->service, $this->text)['rule'] : null;
+                    $tx = $transactions->createManualMoneyIn($account, array_filter([
+                        'amount' => $amount, 'number' => $this->number, 'trx_id' => $trx, 'note' => $this->note,
+                        'product_id' => $rule && $rule->does === \App\Models\SmsRule::MONEY_IN ? $rule->product_id : null,
+                    ], fn ($v) => $v !== null), $user, $this->pin);
                 } else {
                     $action = $this->actionsFor($account)->firstWhere('id', (int) $this->actionId)
                         ?? throw new TransactionException('Choose what was done on the app (send money, cash in …).');
@@ -253,6 +264,7 @@ class FromScreenshot extends Component
 
                 return $tx;
             });
+            $tx = $this->picksShop() ? \App\Services\Shops\Shops::using((int) $this->shopId, $book) : $book();
         } catch (TransactionException $e) {
             $this->addError('pin', $e->getMessage());
 
@@ -267,6 +279,12 @@ class FromScreenshot extends Component
         $this->reset(['open', 'pin', 'shot']);
         $this->dispatch('toast', ['type' => 'success', 'message' => "{$tx->reference} added from the screenshot"]);
         $this->dispatch('pos-refresh');
+    }
+
+    /** Looking at all shops: the form asks which shop it belongs to. */
+    protected function picksShop(): bool
+    {
+        return \App\Services\Shops\Shops::id() === null && \App\Services\Shops\Shops::allowed(auth()->user())->count() > 1;
     }
 
     protected function accounts()
@@ -291,6 +309,7 @@ class FromScreenshot extends Component
             'check' => $this->checkId ? BalanceCheck::find($this->checkId) : null,
             'balanceAccount' => $account,
             'proofCheck' => $this->proofId ? SharedProof::find($this->proofId)?->balanceCheck : null,
+            'shops' => $this->open && $this->picksShop() ? \App\Services\Shops\Shops::allowed(auth()->user()) : collect(),
         ]);
     }
 }

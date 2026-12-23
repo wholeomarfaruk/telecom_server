@@ -83,6 +83,9 @@ class ServiceSeeder extends Seeder
         $cashOutIn = '(?i)cash\s*-?\s*out\b.*(\bfrom\b|received)';
         // Money sent to our PERSONAL number (customer pays us, or "cashes out" to us without an agent SIM).
         $moneyIn = '(?i)\byou have received\b|\bmoney received\b|\breceived\s+(tk|bdt|৳)';
+        // An agent cashed in to our PERSONAL number: "Cash In Tk 500.00 from 01605440266 successful."
+        // (Our agent SIM's own cash in says "… to 01…", so it still confirms a waiting request.)
+        $cashInIn = '(?i)cash\s*-?\s*in\b.*(\bfrom\b|\breceived\b)';
         // "…credited back for failed transaction number R… to transfer 30 TK to 1302264607" (BL, Robi/Airtel).
         $refund = '(?i)credited back|\brefund(ed)?\b|\brevers(ed|al)\b';
         // Stock bought from the distributor / moved in from another retailer (recharge SIMs).
@@ -99,12 +102,14 @@ class ServiceSeeder extends Seeder
                 ['code' => 'bk_bank_out', 'name' => 'bKash to bank (own money)', 'pattern' => '(?i)you have transferred\b.*\bA/C\b', 'does' => $b, 'sort_order' => 23],
                 ['code' => 'bk_bill_request', 'name' => 'Bill request received (wait for "paid")', 'pattern' => '(?i)pay\s*bill\s*request|wait\s*for\s*confirmation', 'does' => $x, 'sort_order' => 24],
                 ['code' => 'bkpsr', 'name' => 'Send money received (personal)', 'pattern' => $moneyIn, 'does' => SmsRule::MONEY_IN, 'sort_order' => 30, 'product' => 'send_money_received'],
+                ['code' => 'bkpcir', 'name' => 'Cash in received (personal, from an agent)', 'pattern' => $cashInIn, 'does' => SmsRule::MONEY_IN, 'sort_order' => 31, 'product' => 'cash_in_received'],
             ],
             'nagad' => [
                 ['code' => 'ngacr', 'name' => 'Agent cash out received', 'pattern' => $cashOutIn, 'does' => SmsRule::MONEY_IN],
                 ['code' => 'ng_b2b', 'name' => 'B2B received / sent (stock)', 'pattern' => '(?i)\bB2B\s+(received|transfer)', 'does' => $b, 'sort_order' => 20],
                 ['code' => 'ng_commission', 'name' => 'Commission / cashback', 'pattern' => '(?i)\b(commission|cashback|incentive)\b', 'does' => $b, 'sort_order' => 21],
                 ['code' => 'ngpsr', 'name' => 'Send money received (personal)', 'pattern' => $moneyIn, 'does' => SmsRule::MONEY_IN, 'sort_order' => 30, 'product' => 'send_money_received'],
+                ['code' => 'ngpcir', 'name' => 'Cash in received (personal, from an agent)', 'pattern' => $cashInIn, 'does' => SmsRule::MONEY_IN, 'sort_order' => 31, 'product' => 'cash_in_received'],
             ],
             'rocket' => [
                 ['code' => 'rkacr', 'name' => 'Agent cash out received', 'pattern' => $cashOutIn, 'does' => SmsRule::MONEY_IN],
@@ -115,6 +120,7 @@ class ServiceSeeder extends Seeder
             'upay' => [
                 ['code' => 'upacr', 'name' => 'Agent cash out received', 'pattern' => $cashOutIn, 'does' => SmsRule::MONEY_IN],
                 ['code' => 'uppsr', 'name' => 'Send money received (personal)', 'pattern' => $moneyIn, 'does' => SmsRule::MONEY_IN, 'sort_order' => 30, 'product' => 'send_money_received'],
+                ['code' => 'upcir', 'name' => 'Cash in received (personal, from an agent)', 'pattern' => $cashInIn, 'does' => SmsRule::MONEY_IN, 'sort_order' => 31, 'product' => 'cash_in_received'],
             ],
             'gp_recharge' => [
                 ['code' => 'gp_refund', 'name' => 'Failed recharge refunded', 'pattern' => $refund, 'does' => SmsRule::REFUND, 'sort_order' => 15],
@@ -147,6 +153,10 @@ class ServiceSeeder extends Seeder
         $products = [
             'send_money_received' => \App\Models\Product::firstOrCreate(['code' => 'send_money_received'], [
                 'name' => 'Send Money Received', 'category' => 'money_transfer', 'is_active' => true,
+                'sort_order' => (\App\Models\Product::max('sort_order') ?? 0) + 1,
+            ])->id,
+            'cash_in_received' => \App\Models\Product::firstOrCreate(['code' => 'cash_in_received'], [
+                'name' => 'Cash In Received', 'category' => 'money_transfer', 'is_active' => true,
                 'sort_order' => (\App\Models\Product::max('sort_order') ?? 0) + 1,
             ])->id,
         ];
