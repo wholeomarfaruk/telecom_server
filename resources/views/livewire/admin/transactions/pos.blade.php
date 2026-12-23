@@ -193,11 +193,17 @@
                         <div class="hidden md:block w-36 shrink-0">
                             <span class="block text-sm font-mono font-semibold text-gray-800 select-all">{{ $tx->customer_number ?? '—' }}</span>
                             <span class="block text-[11px] text-gray-400">{{ $tx->direction === '+' ? 'from' : 'to' }}{{ $tx->account_type ? ' · ' . $tx->account_type : '' }}</span>
-                            @if ($tx->profile && $tx->customer_number && strlen(\App\Models\CustomerAccount::digits($tx->customer_number)) >= 4 && ! isset($savedNumbers[$tx->profile_id . '|' . \App\Models\CustomerAccount::digits($tx->customer_number)]))
+                            @if ($tx->customer_number && strlen(\App\Models\CustomerAccount::digits($tx->customer_number)) >= 4)
                                 @canany(['transaction.manage', 'profile.edit'])
-                                    <button type="button" wire:click="saveNumberToCustomer({{ $tx->id }})" class="text-[11px] font-medium text-indigo-600 hover:underline truncate max-w-full" title="Save this number under {{ $tx->profile->display_name }}: it comes up by itself next time">
-                                        + Save to {{ \Illuminate\Support\Str::limit($tx->profile->display_name, 14) }}
-                                    </button>
+                                    @if (! $tx->profile)
+                                        <button type="button" wire:click="openSaveNumber({{ $tx->id }})" class="text-[11px] font-medium text-indigo-600 hover:underline truncate max-w-full" title="Pick or add the customer and save this number under them">
+                                            + Save to customer
+                                        </button>
+                                    @elseif (! isset($savedNumbers[$tx->profile_id . '|' . \App\Models\CustomerAccount::digits($tx->customer_number)]))
+                                        <button type="button" wire:click="saveNumberToCustomer({{ $tx->id }})" class="text-[11px] font-medium text-indigo-600 hover:underline truncate max-w-full" title="Save this number under {{ $tx->profile->display_name }}: it comes up by itself next time">
+                                            + Save to {{ \Illuminate\Support\Str::limit($tx->profile->display_name, 14) }}
+                                        </button>
+                                    @endif
                                 @endcanany
                             @endif
                         </div>
@@ -885,6 +891,46 @@
         </div>
     </div>
 
+
+    {{-- ── Save a request's number under a customer (any status) ── --}}
+    <div x-cloak x-data="{ open: @entangle('numModal') }" x-show="open" x-transition @keydown.escape.window="open = false" class="fixed inset-0 z-60 flex items-center justify-center bg-black/60 p-4" role="dialog">
+        <div class="w-full max-w-md max-h-[92vh] overflow-y-auto bg-white rounded-2xl shadow-2xl">
+            @if ($numModal && ($numTx = \App\Models\Transaction::with('product')->find($numId)))
+                <div class="px-6 pt-5 pb-2">
+                    <h2 class="text-base font-semibold text-gray-900">Save number to a customer</h2>
+                    <p class="text-sm mt-1"><span class="font-mono font-semibold text-gray-800">{{ $numTx->customer_number }}</span>
+                        <span class="text-gray-400">· {{ $numTx->product?->name }}</span></p>
+                    <p class="text-xs text-gray-500 mt-0.5">Next time it comes up by itself for them (POS and the customer panel). @if (! $numTx->profile_id) This request goes under them too.@endif</p>
+                </div>
+                <form wire:submit.prevent="saveNumber" class="px-6 pb-5 space-y-3">
+                    @include('livewire.admin.transactions.partials.customer-picker', ['hint' => 'Not found? Add them with +.'])
+                    @error('actProfileId') <p class="text-xs text-red-500">{{ $message }}</p> @enderror
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs font-medium text-gray-600 mb-1">Whose number</label>
+                            <select wire:model.live="numRelation" class="{{ $input }}">
+                                @foreach (\App\Models\CustomerAccount::RELATIONS as $k => $label)
+                                    <option value="{{ $k }}">{{ $label }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-gray-600 mb-1">Their name (optional)</label>
+                            <input wire:model="numHolder" type="text" placeholder="{{ $numRelation === 'self' ? '' : 'e.g. Rasel' }}" autocomplete="off" class="{{ $input }}">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-600 mb-1">Nickname (optional)</label>
+                        <input wire:model="numLabel" type="text" placeholder="e.g. 1st meter, shop bKash" autocomplete="off" class="{{ $input }}">
+                    </div>
+                    <div class="grid grid-cols-2 gap-2 pt-1">
+                        <button @click="open = false" type="button" class="px-4 py-2.5 text-sm font-medium text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Close</button>
+                        <button type="submit" class="px-4 py-2.5 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700"><i class="bx bx-bookmark-plus"></i> Save number</button>
+                    </div>
+                </form>
+            @endif
+        </div>
+    </div>
 
     {{-- ── Edit a request (before a phone runs it) ── --}}
     <div x-cloak x-data="{ open: @entangle('editModal') }" x-show="open" x-transition class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">

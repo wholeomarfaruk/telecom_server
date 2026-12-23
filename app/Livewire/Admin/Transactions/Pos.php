@@ -105,6 +105,13 @@ class Pos extends Component
     public string $newCustomerName = '';
     public string $newCustomerPhone = '';
 
+    // Save a request's number (wallet, mobile, meter) under a customer: whose it is, a nickname
+    public bool $numModal = false;
+    public ?int $numId = null;
+    public string $numRelation = 'other';
+    public string $numHolder = '';
+    public string $numLabel = '';
+
     // Edit a request before it runs (wrong number, wrong service, chosen SIM …)
     public bool $editModal = false;
     public ?int $editId = null;
@@ -549,7 +556,7 @@ class Pos extends Component
 
     protected function pickingCustomer(): bool
     {
-        return $this->editModal || ($this->actModal && in_array($this->actType, ['send', 'done', 'settle'], true));
+        return $this->editModal || $this->numModal || ($this->actModal && in_array($this->actType, ['send', 'done', 'settle'], true));
     }
 
     public function pickCustomer(int $id): void
@@ -895,6 +902,59 @@ class Pos extends Component
         $this->dispatch('toast', ['type' => 'success', 'message' => "{$digits} saved to {$tx->profile->display_name}"]);
     }
 
+    /** Any request, any status: pick (or add) the customer, say whose number it is, and save it under them. */
+    public function openSaveNumber(int $id): void
+    {
+        abort_unless(auth()->user()->canAny(['transaction.manage', 'profile.edit']), 403);
+        $tx = Transaction::with('profile')->visible()->findOrFail($id);
+        if (strlen(CustomerAccount::digits($tx->customer_number)) < 4) {
+            return;
+        }
+        $this->resetValidation();
+        $this->reset(['customerSearch', 'customerAdding', 'newCustomerName', 'numHolder', 'numLabel']);
+        $this->numId = $tx->id;
+        $this->actProfileId = $tx->profile_id;
+        $this->newCustomerPhone = (string) $tx->customer_number;   // "+" new customer: this number is theirs by default
+        $saved = $tx->profile_id ? CustomerAccount::where('profile_id', $tx->profile_id)->where('number', CustomerAccount::digits($tx->customer_number))->first() : null;
+        $this->numRelation = $saved?->relation
+            ?? ($tx->profile && app(\App\Services\Customers\CustomerBook::class)->ownNumber($tx->profile, CustomerAccount::digits($tx->customer_number)) ? 'self' : 'other');
+        $this->numHolder = (string) $saved?->holder_name;
+        $this->numLabel = (string) $saved?->label;
+        $this->numModal = true;
+    }
+
+    public function saveNumber(TransactionService $transactions): void
+    {
+        abort_unless(auth()->user()->canAny(['transaction.manage', 'profile.edit']), 403);
+        $this->validate([
+            'actProfileId' => 'required|integer',
+            'numRelation' => ['required', \Illuminate\Validation\Rule::in(array_keys(CustomerAccount::RELATIONS))],
+            'numHolder' => 'nullable|string|max:100',
+            'numLabel' => 'nullable|string|max:100',
+        ], ['actProfileId.required' => 'Pick the customer, or add one with +.'], ['numRelation' => 'whose number', 'numHolder' => 'name', 'numLabel' => 'nickname']);
+
+        $tx = Transaction::with(['profile', 'product'])->visible()->findOrFail($this->numId);
+        $profile = $this->customers()->find($this->actProfileId);
+        $digits = CustomerAccount::digits($tx->customer_number);
+        if (! $profile || strlen($digits) < 4) {
+            $this->addError('actProfileId', 'That customer is not found.');
+
+            return;
+        }
+
+        $account = app(\App\Services\Customers\CustomerBook::class)->remember($profile, $tx->product, $tx->service_id, $digits, $tx->account_type, $this->numRelation, $this->numLabel, $this->numHolder);
+        $account->update(['relation' => $this->numRelation, 'holder_name' => filled($this->numHolder) ? trim($this->numHolder) : null, 'label' => filled($this->numLabel) ? trim($this->numLabel) : null]);
+
+        // A request with nobody on it now belongs to them (their khata follows it).
+        if (! $tx->profile_id) {
+            $tx->update(['profile_id' => $profile->id, 'customer_name' => $tx->customer_name ?: mb_substr((string) $profile->display_name, 0, 100)]);
+            $transactions->addNote($tx, "Customer: {$profile->display_name} (number saved under them)", [], auth()->user());
+        }
+
+        $this->reset(['numModal', 'numId', 'actProfileId', 'customerSearch', 'customerAdding', 'numHolder', 'numLabel']);
+        $this->dispatch('toast', ['type' => 'success', 'message' => "{$digits} saved to {$profile->display_name}"]);
+    }
+
     /** "profile_id|number" of these requests' numbers already saved under their customer. */
     protected function savedNumbers($rows): array
     {
@@ -1074,7 +1134,7 @@ class Pos extends Component
                 ? $this->simRows($act->action, (float) $act->amount, $act->customer_number, $act->account_type) : collect(),
             'actNumberLimit' => $this->actModal && $act?->action && in_array($this->actType, ['send', 'done'], true)
                 ? (new \App\Services\Routing\AccountLimits())->customerWarning($act->action, $act->customer_number, (float) $act->amount) : null,
-            'actCustomer' => ($actCustomer = ($this->actModal || $this->editModal) && $this->actProfileId ? \App\Models\Profile::find($this->actProfileId) : null),
+            'actCustomer' => ($actCustomer = ($this->actModal || $this->editModal || $this->numModal) && $this->actProfileId ? \App\Models\Profile::find($this->actProfileId) : null),
             'actCustomerBalance' => $actCustomer ? app(\App\Services\Customers\CustomerBook::class)->balance($actCustomer) : 0.0,
             'customerResults' => $this->pickingCustomer() && ! $this->customerAdding
                 ? (trim($this->customerSearch) !== ''
