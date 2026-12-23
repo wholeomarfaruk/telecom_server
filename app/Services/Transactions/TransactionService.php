@@ -242,7 +242,7 @@ class TransactionService
             throw new TransactionException("Minimum amount is ৳" . number_format((float) $product->min_amount));
         }
         if ($channel !== 'screenshot' && $product->max_amount !== null && $amount > (float) $product->max_amount) {
-            throw new TransactionException("Maximum amount is ৳" . number_format((float) $product->max_amount));
+            throw new TransactionException("Maximum amount is ৳" . number_format((float) $product->max_amount, 2));
         }
 
         $number = static::numberFor($product, (string) $data['number']);

@@ -80,13 +80,12 @@
                 x-data="{ n: {{ strlen($number) }}, press(d) { const f = $refs.f; f.value = d === 'del' ? f.value.slice(0, -1) : (f.value + d).slice(0, {{ $product?->numberMaxLength() ?? 20 }}); f.dispatchEvent(new Event('input')) } }">
                 <div>
                     <label class="block text-xl font-semibold text-gray-800 mb-2">{{ $product?->numberLabel() }} লিখুন</label>
-                    <input x-ref="f" wire:model="number" @input="n = $el.value.length" type="tel" inputmode="none" maxlength="{{ $product?->numberMaxLength() ?? 20 }}" placeholder="{{ $product?->numberPlaceholder() }}" autofocus class="{{ $big }} font-mono">
+                    <input x-ref="f" wire:model="number" @input="n = $el.value.length" type="tel" inputmode="none" maxlength="{{ $product?->numberMaxLength() ?? 20 }}" placeholder="{{ $product?->numberPlaceholder() }}" autofocus class="{{ $big }} font-mono @error('number') !border-red-400 @enderror">
                     @if ($product?->number_length)
                         <p class="text-sm mt-1.5 text-center" :class="n === {{ $product->number_length }} ? 'text-emerald-600 font-medium' : 'text-gray-400'">
                             <span x-text="n"></span> / {{ $product->number_length }} সংখ্যা
                         </p>
                     @endif
-                    @error('number') <p class="text-base text-red-500 mt-2">{{ $message }}</p> @enderror
                 </div>
                 @include('livewire.customer.partials.keypad')
                 <div class="flex gap-3">
@@ -103,12 +102,11 @@
                         {{ $product?->contactLabel() }}
                         @unless ($product?->contactRequired()) <span class="text-base font-normal text-gray-400">(ঐচ্ছিক)</span> @endunless
                     </label>
-                    <input x-ref="f" wire:model="contactNumber" @input="n = $el.value.length" type="tel" inputmode="none" maxlength="{{ $product?->contactDigits() ?? 11 }}" placeholder="{{ $product?->contactPlaceholder() }}" autofocus class="{{ $big }} font-mono">
+                    <input x-ref="f" wire:model="contactNumber" @input="n = $el.value.length" type="tel" inputmode="none" maxlength="{{ $product?->contactDigits() ?? 11 }}" placeholder="{{ $product?->contactPlaceholder() }}" autofocus class="{{ $big }} font-mono @error('contactNumber') !border-red-400 @enderror">
                     <p class="text-sm mt-1.5 text-center" :class="n === {{ $product?->contactDigits() ?? 11 }} ? 'text-emerald-600 font-medium' : 'text-gray-400'">
                         <span x-text="n"></span> / {{ $product?->contactDigits() ?? 11 }} সংখ্যা
                         @unless ($product?->contactRequired()) · না থাকলে খালি রেখে পরবর্তী চাপুন @endunless
                     </p>
-                    @error('contactNumber') <p class="text-base text-red-500 mt-2">{{ $message }}</p> @enderror
                 </div>
                 @include('livewire.customer.partials.keypad')
                 <div class="flex gap-3">
@@ -124,9 +122,8 @@
                     <label class="block text-xl font-semibold text-gray-800 mb-2">কত টাকা?</label>
                     <div class="relative">
                         <span class="absolute left-5 top-1/2 -translate-y-1/2 text-3xl font-bold text-gray-400">৳</span>
-                        <input x-ref="f" wire:model="amount" type="text" inputmode="none" placeholder="0" autofocus class="{{ $big }}">
+                        <input x-ref="f" wire:model="amount" type="text" inputmode="none" placeholder="0" autofocus class="{{ $big }} @error('amount') !border-red-400 @enderror">
                     </div>
-                    @error('amount') <p class="text-base text-red-500 mt-2">{{ $message }}</p> @enderror
                 </div>
                 {{-- Suggested amounts / offers (Services → edit): one row, swipe for more. --}}
                 @if ($quicks = $product?->quickAmounts())
@@ -168,11 +165,6 @@
                     <p class="mt-1 text-5xl sm:text-6xl font-extrabold text-emerald-600">৳{{ \App\Models\Product::amountText((float) $amount) }}</p>
                 </div>
                 <p class="text-center text-lg font-semibold text-gray-700">সব ঠিক থাকলে সাবমিট করুন</p>
-                @if ($errors->any())
-                    <div class="rounded-2xl bg-red-50 px-4 py-3 text-base text-red-600">
-                        @foreach ($errors->all() as $error) <p>{{ $error }}</p> @endforeach
-                    </div>
-                @endif
                 <div class="flex gap-3">
                     <button type="button" wire:click="back" class="{{ $prev }}"><i class="bx bx-chevron-left"></i> পিছনে</button>
                     <button type="submit" wire:loading.attr="disabled" class="{{ $next }} !bg-emerald-600 hover:!bg-emerald-700"><i class="bx bx-check"></i> সাবমিট করুন</button>
@@ -203,6 +195,28 @@
             @endforelse
         </div>
     </div>
+
+    {{-- A mistake pops up big and short so the customer sees it; goes by itself after 5 s, or tap to close.
+         New on every Next / Submit tap ($tries), so the same mistake twice shows twice. The logout box keeps its own line. --}}
+    @php $oops = collect($errors->getMessages())->except('logoutPassword')->flatten()->first(); @endphp
+    @if ($oops)
+        <div wire:key="oops-{{ $tries }}" x-cloak x-data="{ show: true, t: null }"
+            x-init="t = setTimeout(() => show = false, 5000)" x-show="show"
+            x-transition:enter="transition ease-out duration-200" x-transition:enter-start="opacity-0 scale-95" x-transition:enter-end="opacity-100 scale-100"
+            x-transition:leave="transition ease-in duration-150" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0"
+            @click="show = false; clearTimeout(t)" @keydown.escape.window="show = false"
+            class="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-6" role="alertdialog" aria-live="assertive">
+            <div @click.stop class="relative w-full max-w-sm overflow-hidden rounded-3xl bg-white px-6 pt-8 pb-6 text-center shadow-2xl">
+                <button type="button" @click="show = false; clearTimeout(t)" aria-label="বন্ধ করুন"
+                    class="absolute right-3 top-3 w-10 h-10 inline-flex items-center justify-center rounded-full text-gray-400 hover:bg-gray-100 hover:text-gray-600"><i class="bx bx-x text-3xl"></i></button>
+                <span class="mx-auto w-16 h-16 rounded-full bg-red-100 text-red-600 flex items-center justify-center"><i class="bx bx-error text-4xl"></i></span>
+                <p class="mt-4 text-2xl font-bold leading-snug text-gray-900">{{ $oops }}</p>
+                <button type="button" @click="show = false; clearTimeout(t)" class="mt-6 w-full py-4 rounded-2xl bg-gray-900 text-white text-lg font-semibold active:scale-[.99]">ঠিক আছে</button>
+                {{-- Time left before it goes --}}
+                <span class="absolute left-0 bottom-0 h-1.5 bg-red-500 motion-safe:animate-[oops_5s_linear_forwards]" style="width: 100%"></span>
+            </div>
+        </div>
+    @endif
 
     {{-- Logout: staff only (account password) --}}
     <div x-cloak x-data="{ open: @entangle('logoutModal') }" x-show="open" x-transition

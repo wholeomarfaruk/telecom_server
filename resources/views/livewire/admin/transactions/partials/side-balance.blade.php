@@ -15,11 +15,11 @@
         </span>
         @foreach ($acc->limitRows ?? [] as $l)
             <span class="block text-[11px] truncate {{ $l['full'] ? 'text-red-600 font-medium' : 'text-gray-500' }}"
-                title="{{ $l['label'] }}: today ৳{{ number_format($l['used']['day']) }} ({{ $l['used']['day_count'] }} tx) · month ৳{{ number_format($l['used']['month']) }} ({{ $l['used']['month_count'] }} tx)">
+                title="{{ $l['label'] }}: today ৳{{ number_format($l['used']['day'], 2) }} ({{ $l['used']['day_count'] }} tx) · month ৳{{ number_format($l['used']['month'], 2) }} ({{ $l['used']['month_count'] }} tx)">
                 <i class="bx bx-tachometer"></i> {{ $l['label'] }}:
                 @if ($l['full']) limit reached
                 @else
-                    {{ collect([$l['left_day'] !== null ? '৳' . number_format($l['left_day']) . ' left today' : null, $l['left_month'] !== null ? '৳' . number_format($l['left_month']) . ' this month' : null,
+                    {{ collect([$l['left_day'] !== null ? '৳' . number_format($l['left_day'], 2) . ' left today' : null, $l['left_month'] !== null ? '৳' . number_format($l['left_month'], 2) . ' this month' : null,
                         $l['limits']['day_count'] !== null ? ($l['limits']['day_count'] - $l['used']['day_count']) . ' tx left' : null])->filter()->implode(' · ') }}
                 @endif
             </span>

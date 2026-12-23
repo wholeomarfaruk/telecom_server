@@ -192,7 +192,7 @@
                                                 @endif
                                                 {{ $assignment->service?->name }}
                                                 @if ($assignment->account_kind) <span class="text-gray-400">{{ \App\Models\AgentSimService::KINDS[$assignment->account_kind] ?? '' }}</span> @endif
-                                                @if ($assignment->balance !== null) <span class="text-emerald-600">৳{{ number_format((float) $assignment->balance) }}</span> @endif
+                                                @if ($assignment->balance !== null) <span class="text-emerald-600">৳{{ number_format((float) $assignment->balance, 2) }}</span> @endif
                                                 @if ($assignment->hasPin()) <i class="bx bx-lock-alt" title="PIN set"></i>
                                                 @elseif ($assignment->service?->pin_required) <i class="bx bx-error-circle text-red-500" title="PIN missing"></i> @endif
                                             </span>
@@ -440,8 +440,8 @@
                                 @foreach ($limitsOf($assignment) as $l)
                                     <p class="text-xs {{ $l['full'] ? 'text-red-600' : 'text-gray-500' }}">
                                         <i class="bx bx-tachometer"></i> {{ $l['label'] }}:
-                                        @if ($l['limits']['day'] !== null) today ৳{{ number_format($l['used']['day']) }} / {{ number_format($l['limits']['day']) }} @endif
-                                        @if ($l['limits']['month'] !== null) · month ৳{{ number_format($l['used']['month']) }} / {{ number_format($l['limits']['month']) }} @endif
+                                        @if ($l['limits']['day'] !== null) today ৳{{ number_format($l['used']['day'], 2) }} / {{ number_format($l['limits']['day'], 2) }} @endif
+                                        @if ($l['limits']['month'] !== null) · month ৳{{ number_format($l['used']['month'], 2) }} / {{ number_format($l['limits']['month'], 2) }} @endif
                                         @if ($l['limits']['day_count'] !== null) · {{ $l['used']['day_count'] }}/{{ $l['limits']['day_count'] }} tx today @endif
                                         @if ($l['limits']['month_count'] !== null) · {{ $l['used']['month_count'] }}/{{ $l['limits']['month_count'] }} tx month @endif
                                         @if ($l['full']) <b>· limit reached</b> @endif

@@ -36,6 +36,9 @@ class Panel extends Component
     public bool $logoutModal = false;
     public string $logoutPassword = '';
 
+    /** Goes up on every Next / Submit tap: a mistake pops up again even when it is the same one. */
+    public int $tries = 0;
+
     public function mount(): void
     {
         abort_unless(auth()->user()->can('transaction.create'), 403);
@@ -62,6 +65,7 @@ class Panel extends Component
     /** Number step → amount. Length comes from the service (DPDC 10, mobile 11, Rocket 12). */
     public function toAmount(): void
     {
+        $this->tries++;
         $product = $this->product();
         if (! $product) {
             $this->clear();
@@ -85,6 +89,7 @@ class Panel extends Component
 
     public function afterContact(): void
     {
+        $this->tries++;
         $product = $this->product();
         $raw = trim($this->contactNumber);
 
@@ -106,6 +111,7 @@ class Panel extends Component
 
     public function toConfirm(): void
     {
+        $this->tries++;
         $this->validate(['amount' => 'required|numeric|min:1'], ['amount.required' => 'টাকার পরিমাণ লিখুন।', 'amount.numeric' => 'টাকার পরিমাণ লিখুন।', 'amount.min' => 'টাকার পরিমাণ লিখুন।']);
         $this->step = $this->product()?->asksContact() ? self::CONTACT : self::CONFIRM;
     }
@@ -131,6 +137,7 @@ class Panel extends Component
 
     public function submit(TransactionService $transactions): void
     {
+        $this->tries++;
         $this->validate([
             'actionId' => 'required|integer',
             'number' => 'required|string|max:25',

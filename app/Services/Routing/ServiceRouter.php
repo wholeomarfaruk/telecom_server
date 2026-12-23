@@ -119,7 +119,7 @@ class ServiceRouter
         }
         // The product's minimum is for the customer panel only (checked when the request is made).
         if ($product->max_amount !== null && $amount > (float) $product->max_amount) {
-            $reasons[] = 'Above maximum ৳' . number_format((float) $product->max_amount);
+            $reasons[] = 'Above maximum ৳' . number_format((float) $product->max_amount, 2);
         }
         if (! $wallet->is_active) {
             $reasons[] = "{$wallet->name} is off";

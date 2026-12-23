@@ -106,6 +106,6 @@ class LimitRules
 
     public static function money(float $v): string
     {
-        return '৳' . number_format($v);
+        return '৳' . number_format($v, 2);
     }
 }

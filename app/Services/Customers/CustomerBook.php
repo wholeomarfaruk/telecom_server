@@ -222,7 +222,7 @@ class CustomerBook
                 'key' => 't' . $last->id,
                 'number' => $number,
                 'title' => 'Used before · ' . ($uses[$number] ?? $txs->count()) . '×',
-                'sub' => collect([$name, $last->product?->name, '৳' . number_format((float) $last->amount) . ' ' . local_time($last->created_at)?->format('d M')])->filter()->implode(' · '),
+                'sub' => collect([$name, $last->product?->name, '৳' . number_format((float) $last->amount, 2) . ' ' . local_time($last->created_at)?->format('d M')])->filter()->implode(' · '),
                 'profile_id' => null,
                 'profile_name' => $name,
                 'account_type' => $last->account_type,

@@ -122,7 +122,7 @@
                                     <span class="px-2 py-0.5 rounded text-xs font-mono font-medium bg-emerald-50 text-emerald-700 select-all" title="TrxID">TrxID {{ $id }}</span>
                                 @endforeach
                                 @foreach ($amounts as $amount)
-                                    <span class="px-2 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-700">৳{{ $amount }}</span>
+                                    <span class="px-2 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-700">৳{{ number_format((float) str_replace(',', '', $amount), 2) }}</span>
                                 @endforeach
                                 @if ($sms->outcome)
                                     <span class="px-2 py-0.5 rounded text-xs font-medium {{ in_array($sms->outcome, ['money_in', 'confirmed'], true) ? 'bg-indigo-50 text-indigo-700' : 'bg-gray-100 text-gray-500' }}" title="SMS rule">
@@ -221,7 +221,7 @@
                                                     <span class="px-2 py-0.5 rounded text-xs font-mono font-medium bg-emerald-50 text-emerald-700 select-all">TrxID {{ $id }}</span>
                                                 @endforeach
                                                 @foreach ($amounts as $amount)
-                                                    <span class="px-2 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-700">৳{{ $amount }}</span>
+                                                    <span class="px-2 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-700">৳{{ number_format((float) str_replace(',', '', $amount), 2) }}</span>
                                                 @endforeach
                                             </div>
                                         @endif

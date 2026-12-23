@@ -31,23 +31,21 @@
     "src": "node_modules/boxicons/fonts/boxicons.woff2"
   },
   "resources/css/admin.css": {
-    "file": "assets/app-CKbhbybn.css",
-    "src": "resources/css/app.css",
+    "file": "assets/admin-CnmjwEKL.css",
+    "src": "resources/css/admin.css",
     "isEntry": true,
     "name": "admin",
     "names": [
-      "app.css",
       "admin.css"
     ]
   },
   "resources/css/app.css": {
-    "file": "assets/app-CKbhbybn.css",
+    "file": "assets/app-DHfIKcG3.css",
     "src": "resources/css/app.css",
     "isEntry": true,
-    "name": "admin",
+    "name": "app",
     "names": [
-      "app.css",
-      "admin.css"
+      "app.css"
     ]
   },
   "resources/js/admin.js": {

@@ -72,7 +72,7 @@
                             <p>রসিদের সময় {{ \Illuminate\Support\Carbon::parse($readAt)->format('d M, h:i A') }}</p>
                         @endif
                         @if ($readBalance !== null)
-                            <p>রসিদে নতুন ব্যালেন্স <b>৳{{ $readBalance }}</b></p>
+                            <p>রসিদে নতুন ব্যালেন্স <b>৳{{ number_format((float) $readBalance, 2) }}</b></p>
                         @endif
                         @if ($checking)
                             <p class="text-sky-700"><i class="bx bx-loader-alt bx-spin"></i> ফোন ওয়ালেটের আসল ব্যালেন্স চেক করছে…</p>

@@ -580,7 +580,7 @@
                                         <button type="button" wire:key="rc-{{ $loop->index }}" wire:click="pickRecent('{{ $r['number'] }}')"
                                             class="text-left px-2.5 py-1.5 rounded-lg border {{ $r['profile_id'] ? 'border-indigo-100 bg-indigo-50/50' : 'border-gray-200 bg-white' }} hover:border-indigo-400">
                                             <span class="block font-mono text-sm text-gray-800">{{ $r['number'] }}</span>
-                                            <span class="block text-[11px] text-gray-500 max-w-[11rem] truncate">{{ collect([$r['title'], $r['profile_name'] ?: 'not saved', '৳' . number_format($r['amount'])])->filter()->implode(' · ') }}</span>
+                                            <span class="block text-[11px] text-gray-500 max-w-[11rem] truncate">{{ collect([$r['title'], $r['profile_name'] ?: 'not saved', '৳' . number_format((float) $r['amount'], 2)])->filter()->implode(' · ') }}</span>
                                         </button>
                                     @endforeach
                                 </div>
@@ -617,7 +617,7 @@
                                     @php $v = \App\Models\Product::amountText($q['amount']); @endphp
                                     <button type="button" wire:click="$set('addAmount', '{{ $v }}')" title="{{ $q['label'] }}"
                                         class="shrink-0 px-3 py-1.5 rounded-lg border border-indigo-100 bg-indigo-50/60 text-sm text-indigo-700 hover:border-indigo-400">
-                                        <b>৳{{ $v }}</b>@if ($q['label']) <span class="text-xs text-gray-500">· {{ $q['label'] }}</span> @endif
+                                        <b>৳{{ number_format((float) $v, 2) }}</b>@if ($q['label']) <span class="text-xs text-gray-500">· {{ $q['label'] }}</span> @endif
                                     </button>
                                 @endforeach
                             </div>
@@ -627,7 +627,7 @@
                                 <span class="text-xs text-gray-400"><i class="bx bx-history"></i> Last:</span>
                                 @foreach ($add['amounts'] as $a)
                                     @php $v = \App\Models\Product::amountText($a); @endphp
-                                    <button type="button" wire:click="$set('addAmount', '{{ $v }}')" class="px-2.5 py-1 rounded-lg border border-gray-200 bg-white text-sm text-gray-700 hover:border-indigo-400">৳{{ $v }}</button>
+                                    <button type="button" wire:click="$set('addAmount', '{{ $v }}')" class="px-2.5 py-1 rounded-lg border border-gray-200 bg-white text-sm text-gray-700 hover:border-indigo-400">৳{{ number_format((float) $v, 2) }}</button>
                                 @endforeach
                             </div>
                         @endif

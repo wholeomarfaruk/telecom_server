@@ -5,3 +5,9 @@
 [x-cloak] {
     display: none;
 }
+
+/* Customer panel mistake popup: the bar shrinks while it waits to close. */
+@keyframes oops {
+    from { width: 100%; }
+    to { width: 0; }
+}

@@ -2222,7 +2222,7 @@ class TransactionsTest extends TestCase
         $this->sentFrom($this->bkash, 1800);
         $c = $router->candidates($product, 500, null, $this->cashIn->id);
         $this->assertSame([$second->id], $c['ready']->pluck('account.id')->all());
-        $this->assertStringContainsString('Send money daily limit: ৳200 left of ৳2,000', implode(' ', $c['blocked']->sole()['reasons']));
+        $this->assertStringContainsString('Send money daily limit: ৳200.00 left of ৳2,000.00', implode(' ', $c['blocked']->sole()['reasons']));
 
         // Yesterday's doesn't count for today, but does for the month.
         Transaction::query()->update(['completed_at' => now()->subDay(), 'sent_at' => now()->subDay()]);
@@ -2240,7 +2240,7 @@ class TransactionsTest extends TestCase
         $tx = $this->service()->send($this->request(500), $this->admin, '1234', 'paid');
         $this->assertNull($tx->fresh()->job_msg_id);
         $this->assertStringContainsString('All daily limit', $tx->fresh()->status_reason);
-        $this->assertStringContainsString('Send money daily limit: ৳100 left', $tx->fresh()->status_reason);
+        $this->assertStringContainsString('Send money daily limit: ৳100.00 left', $tx->fresh()->status_reason);
     }
 
     public function test_count_limit_and_money_of_running_jobs_and_fee_are_counted(): void
@@ -2319,7 +2319,7 @@ class TransactionsTest extends TestCase
         $this->sentFrom($this->bkash, 24900);
         $router = app(\App\Services\Routing\ServiceRouter::class);
         $this->assertNull($router->pick($this->cashIn->product, 500, null, $this->cashIn->id));
-        $this->assertStringContainsString('Send money daily limit: ৳200 left of ৳50,000',
+        $this->assertStringContainsString('Send money daily limit: ৳200.00 left of ৳50,000.00',
             $router->candidates($this->cashIn->product, 500, null, $this->cashIn->id)['blocked']->sole()['reasons'][0]);
         $this->bkash->update(['account_kind' => 'agent']);
         $this->assertNotNull($router->pick($this->cashIn->product, 500, null, $this->cashIn->id));
@@ -2339,7 +2339,7 @@ class TransactionsTest extends TestCase
 
         $tx = $this->request(500);
         Livewire::actingAs($this->admin)->test(Pos::class)
-            ->call('openAction', $tx->id, 'send')->assertSee('This number already got ৳49,800 Cash in (agent) from us today');
+            ->call('openAction', $tx->id, 'send')->assertSee('This number already got ৳49,800.00 Cash in (agent) from us today');
         Livewire::actingAs($this->admin)->test(Pos::class)
             ->call('openAction', $this->request(100, '01811999000')->id, 'send')->assertDontSee('This number already got');
     }

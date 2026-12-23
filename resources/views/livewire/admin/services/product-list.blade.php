@@ -72,7 +72,7 @@
                             </td>
                             <td class="px-5 py-3 text-sm text-gray-600 whitespace-nowrap">
                                 @if ($product->min_amount !== null || $product->max_amount !== null)
-                                    ৳{{ $product->min_amount !== null ? number_format((float) $product->min_amount) : '0' }} – {{ $product->max_amount !== null ? '৳' . number_format((float) $product->max_amount) : 'any' }}
+                                    ৳{{ number_format((float) $product->min_amount, 2) }} – {{ $product->max_amount !== null ? '৳' . number_format((float) $product->max_amount, 2) : 'any' }}
                                 @else
                                     <span class="text-gray-400">any</span>
                                 @endif
