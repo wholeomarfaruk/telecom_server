@@ -879,6 +879,31 @@ class Pos extends Component
         $this->detailId = null;
     }
 
+    /** The request's number (send money, meter …) saved under its customer: next time it comes up by itself. */
+    public function saveNumberToCustomer(int $id): void
+    {
+        abort_unless(auth()->user()->canAny(['transaction.manage', 'profile.edit']), 403);
+        $tx = Transaction::with(['profile', 'product'])->visible()->findOrFail($id);
+        $digits = CustomerAccount::digits($tx->customer_number);
+        if (! $tx->profile || strlen($digits) < 4) {
+            $this->dispatch('toast', ['type' => 'warning', 'message' => 'Pick the customer first (Edit).']);
+
+            return;
+        }
+        $book = app(\App\Services\Customers\CustomerBook::class);
+        $book->remember($tx->profile, $tx->product, $tx->service_id, $digits, $tx->account_type, $book->ownNumber($tx->profile, $digits) ? 'self' : 'other');
+        $this->dispatch('toast', ['type' => 'success', 'message' => "{$digits} saved to {$tx->profile->display_name}"]);
+    }
+
+    /** "profile_id|number" of these requests' numbers already saved under their customer. */
+    protected function savedNumbers($rows): array
+    {
+        $ids = collect($rows)->pluck('profile_id')->filter()->unique();
+
+        return $ids->isEmpty() ? [] : CustomerAccount::whereIn('profile_id', $ids)->get(['profile_id', 'number'])
+            ->mapWithKeys(fn ($a) => [$a->profile_id . '|' . $a->number => true])->all();
+    }
+
     // ── Action PIN ──────────────────────────────────────────────────────
 
     public function savePin(ActionPin $pins): void
@@ -1004,7 +1029,7 @@ class Pos extends Component
 
         $search = trim($this->search);
         $rows = $this->tabQuery($this->tab)
-            ->with(['product', 'wallet', 'phone:id,nickname', 'creator:id,name'])
+            ->with(['product', 'wallet', 'phone:id,nickname', 'creator:id,name', 'profile:id,display_name'])
             ->when($search !== '', fn ($q) => $q->where(fn ($s) => $s
                 ->where('customer_number', 'like', "%{$search}%")
                 ->orWhere('reference', 'like', "%{$search}%")
@@ -1017,6 +1042,7 @@ class Pos extends Component
         return view('livewire.admin.transactions.pos', [
             'counts' => $counts,
             'rows' => $rows,
+            'savedNumbers' => $this->savedNumbers($rows),
             'stats' => TodayStats::summary(),
             'phones' => $this->phones(),
             'shop' => ($shop = Shops::current()),
@@ -1055,7 +1081,8 @@ class Pos extends Component
                     ? app(\App\Services\Customers\CustomerBook::class)->search($this->customerSearch)
                     : $this->customers()->orderBy('display_name')->limit(8)->get(['id', 'display_name', 'phone']))
                 : collect(),
-            'detail' => $this->detailId ? Transaction::with(['product', 'wallet', 'phone', 'creator', 'sender', 'profile', 'events.user'])->visible()->find($this->detailId) : null,
+            'detail' => $detail = ($this->detailId ? Transaction::with(['product', 'wallet', 'phone', 'creator', 'sender', 'profile', 'events.user'])->visible()->find($this->detailId) : null),
+            'detailSaved' => $detail && $detail->profile_id && isset($this->savedNumbers([$detail])[$detail->profile_id . '|' . CustomerAccount::digits($detail->customer_number)]),
         ])->layout('layouts.admin.admin');
     }
 }

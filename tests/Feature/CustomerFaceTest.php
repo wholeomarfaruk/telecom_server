@@ -201,6 +201,20 @@ class CustomerFaceTest extends TestCase
         $this->assertSame(0, CustomerFace::where('profile_id', $karim->id)->count());
     }
 
+    public function test_staff_save_a_requests_number_to_its_customer_from_the_pos(): void
+    {
+        $karim = $this->customer('Karim', '01911223344');
+        $tx = Transaction::forceCreate(['reference' => 'TXSAVE1', 'kind' => 'request', 'direction' => '-', 'status' => Transaction::REQUESTED,
+            'product_id' => $this->sendMoney->product_id, 'service_id' => $this->sendMoney->service_id, 'service_action_id' => $this->sendMoney->id,
+            'customer_number' => '01811222333', 'amount' => 100, 'profile_id' => $karim->id, 'channel' => 'customer']);
+
+        Livewire::actingAs($this->admin)->test(\App\Livewire\Admin\Transactions\Pos::class)
+            ->assertSee('+ Save to Karim')
+            ->call('saveNumberToCustomer', $tx->id)
+            ->assertDontSee('+ Save to Karim');
+        $this->assertTrue(CustomerAccount::where('profile_id', $karim->id)->where('number', '01811222333')->exists());
+    }
+
     public function test_the_panel_works_as_before_when_the_camera_is_off(): void
     {
         \App\Models\Setting::set('enabled', false, FaceBook::GROUP);

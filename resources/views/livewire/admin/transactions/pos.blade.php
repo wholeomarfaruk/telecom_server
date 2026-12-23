@@ -193,6 +193,13 @@
                         <div class="hidden md:block w-36 shrink-0">
                             <span class="block text-sm font-mono font-semibold text-gray-800 select-all">{{ $tx->customer_number ?? '—' }}</span>
                             <span class="block text-[11px] text-gray-400">{{ $tx->direction === '+' ? 'from' : 'to' }}{{ $tx->account_type ? ' · ' . $tx->account_type : '' }}</span>
+                            @if ($tx->profile && $tx->customer_number && strlen(\App\Models\CustomerAccount::digits($tx->customer_number)) >= 4 && ! isset($savedNumbers[$tx->profile_id . '|' . \App\Models\CustomerAccount::digits($tx->customer_number)]))
+                                @canany(['transaction.manage', 'profile.edit'])
+                                    <button type="button" wire:click="saveNumberToCustomer({{ $tx->id }})" class="text-[11px] font-medium text-indigo-600 hover:underline truncate max-w-full" title="Save this number under {{ $tx->profile->display_name }}: it comes up by itself next time">
+                                        + Save to {{ \Illuminate\Support\Str::limit($tx->profile->display_name, 14) }}
+                                    </button>
+                                @endcanany
+                            @endif
                         </div>
 
                         {{-- Amount + status --}}

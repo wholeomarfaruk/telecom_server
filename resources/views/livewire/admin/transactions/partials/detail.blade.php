@@ -101,6 +101,19 @@
                             @endforeach
                         </ol>
                     </div>
+                    @if (($withActions ?? false) && $detail->customer_number && strlen(\App\Models\CustomerAccount::digits($detail->customer_number)) >= 4)
+                        @canany(['transaction.manage', 'profile.edit'])
+                            @if ($detail->profile && ! ($detailSaved ?? true))
+                                <button type="button" wire:click="saveNumberToCustomer({{ $detail->id }})" class="w-full flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100">
+                                    <i class="bx bx-bookmark-plus"></i> Save {{ $detail->customer_number }} to {{ $detail->profile->display_name }}
+                                </button>
+                            @elseif (! $detail->profile && \App\Services\Transactions\TransactionService::editable($detail) && method_exists($this, 'openEdit'))
+                                <button type="button" wire:click="openEdit({{ $detail->id }})" class="w-full flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">
+                                    <i class="bx bx-user-plus text-indigo-500"></i> No customer yet: pick or add one (their number is saved with it)
+                                </button>
+                            @endif
+                        @endcanany
+                    @endif
                     @if ($detail->profile)
                         <a href="{{ route('admin.customers.show', $detail->profile) }}" wire:navigate class="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">
                             <i class="bx bx-book text-indigo-500"></i> {{ $detail->profile->display_name }}'s khata & numbers <i class="bx bx-chevron-right ml-auto text-gray-400"></i>

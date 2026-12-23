@@ -278,7 +278,7 @@
                             const r = await FaceKit.read(this.$refs.v);
                             if (r.ok) {
                                 this.goneAt = 0;
-                                if (!this.last || FaceKit.same(this.last, r.embedding) < 0.6) {
+                                if (!this.last || FaceKit.same(this.last, r.embedding) < 0.5) {
                                     this.last = r.embedding;
                                     await $wire.faceSeen(r.embedding, FaceKit.photo(this.$refs.v, r.box));
                                 }

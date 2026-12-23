@@ -98,8 +98,13 @@ class Panel extends Component
             return;
         }
         $book = app(FaceBook::class);
-        $book->discardTemp($this->facePhoto);
         $match = $book->match($code);
+        // The same customer in a poorer frame (light, angle) is still them: only somebody else
+        // (known, or clearly not this customer) takes their name and numbers away.
+        if (! $match && $this->faceProfileId && $book->scoreFor($code, $this->faceProfileId) >= FaceBook::threshold() - 0.15) {
+            return;
+        }
+        $book->discardTemp($this->facePhoto);
         $this->faceCode = $code;
         $this->facePhoto = $book->storeTemp($photo);
         $this->faceProfileId = $match['profile_id'] ?? null;

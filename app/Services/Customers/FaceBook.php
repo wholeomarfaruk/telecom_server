@@ -137,6 +137,20 @@ class FaceBook
             : null;
     }
 
+    /** How close this face is to one customer's own face codes (their best one). */
+    public function scoreFor(string $code, int $profileId): float
+    {
+        $face = static::unpack($code);
+        $best = 0.0;
+        foreach ($this->index() as [$id, $pid, $vector]) {
+            if ($pid === $profileId) {
+                $best = max($best, static::similarity($face, $vector));
+            }
+        }
+
+        return $best;
+    }
+
     /** @return list<array{0: int, 1: int, 2: list<float>}> every customer's face codes, unpacked */
     protected function index(): array
     {
