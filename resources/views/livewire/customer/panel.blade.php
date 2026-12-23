@@ -250,10 +250,10 @@
         </div>
     @endif
 
-    {{-- The camera (small, in the corner so people see it is on). Reads a face only on the first two screens,
+    {{-- The camera, hidden (the owner's choice: a notice at the counter tells customers). Reads a face only on the first two screens,
          and sends its face code only when a new face comes. Nothing shows on the screen for it. --}}
     @if ($faceOn)
-        <div wire:ignore class="fixed bottom-3 right-3 z-40" x-show="on" x-cloak
+        <div wire:ignore aria-hidden="true" class="fixed bottom-0 right-0 w-px h-px overflow-hidden opacity-0 pointer-events-none"
             x-data="{
                 on: false, last: null, goneAt: 0, busy: false, timer: null,
                 async init() {
@@ -296,7 +296,7 @@
                     this.timer = setTimeout(() => this.loop(), 500);
                 },
             }">
-            <video x-ref="v" id="face-cam" class="w-14 h-14 rounded-full object-cover ring-2 ring-white shadow-lg opacity-80 -scale-x-100" autoplay muted playsinline></video>
+            <video x-ref="v" id="face-cam" class="w-40 h-30" autoplay muted playsinline></video>
         </div>
     @endif
 

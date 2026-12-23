@@ -37,7 +37,7 @@
     "src": "node_modules/boxicons/fonts/boxicons.woff2"
   },
   "resources/css/admin.css": {
-    "file": "assets/admin-CW4tSLQr.css",
+    "file": "assets/admin-C3Lx_fdy.css",
     "src": "resources/css/admin.css",
     "isEntry": true,
     "name": "admin",
@@ -46,7 +46,7 @@
     ]
   },
   "resources/css/app.css": {
-    "file": "assets/app-DICz5Ckj.css",
+    "file": "assets/app-BaRDRnBI.css",
     "src": "resources/css/app.css",
     "isEntry": true,
     "name": "app",
