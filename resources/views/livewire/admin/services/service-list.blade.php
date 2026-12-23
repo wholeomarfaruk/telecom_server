@@ -42,7 +42,7 @@
                                         <span class="w-9 h-9 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center text-sm font-semibold shrink-0">{{ mb_strtoupper(mb_substr($service->name, 0, 1)) }}</span>
                                     @endif
                                     <span>
-                                        <span class="block text-sm font-medium text-gray-800">{{ $service->name }}</span>
+                                        <a href="{{ route('admin.wallets.show', $service) }}" wire:navigate class="block text-sm font-medium text-gray-800 hover:text-indigo-600">{{ $service->name }}</a>
                                         <span class="inline-flex items-center px-2 py-0.5 mt-1 rounded text-xs font-mono bg-gray-100 text-gray-600">{{ $service->code }}</span>
                                     </span>
                                 </div>
@@ -84,8 +84,12 @@
                                 @endcan
                             </td>
                             <td class="px-5 py-3">
+                                <div class="flex items-center justify-end gap-1">
+                                    <a href="{{ route('admin.wallets.show', $service) }}" wire:navigate title="View details"
+                                        class="w-8 h-8 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-indigo-50 hover:text-indigo-600 transition">
+                                        <i class="bx bx-show text-lg"></i>
+                                    </a>
                                 @can('service.manage')
-                                    <div class="flex items-center justify-end gap-1">
                                         <button wire:click="openService({{ $service->id }})" type="button" title="Edit"
                                             class="w-8 h-8 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-indigo-50 hover:text-indigo-600 transition">
                                             <i class="bx bx-edit text-lg"></i>
@@ -96,8 +100,8 @@
                                             class="w-8 h-8 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-red-50 hover:text-red-500 transition">
                                             <i class="bx bx-trash text-lg"></i>
                                         </button>
-                                    </div>
                                 @endcan
+                                </div>
                             </td>
                         </tr>
                     @empty

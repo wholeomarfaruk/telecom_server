@@ -104,8 +104,9 @@ Route::prefix('phones')->name('agents.')->group(function () {
     Route::get('/sms-inbox', App\Livewire\Admin\Agents\SmsInbox::class)->name('sms-inbox');
     Route::get('/{agent}', App\Livewire\Admin\Agents\AgentDetail::class)->whereNumber('agent')->name('show');
 });
-Route::get('/wallets', App\Livewire\Admin\Services\ServiceList::class)->name('wallets.index');
-Route::get('/wallets/library', App\Livewire\Admin\Services\Library::class)->name('wallets.library');   // saved USSD scripts, issue rules, SMS rules       // bKash, Rocket … (hold balance)
+Route::get('/wallets', App\Livewire\Admin\Services\ServiceList::class)->name('wallets.index');                  // bKash, Rocket … (hold balance)
+Route::get('/wallets/library', App\Livewire\Admin\Services\Library::class)->name('wallets.library');   // saved USSD scripts, issue rules, SMS rules
+Route::get('/wallets/{wallet}', App\Livewire\Admin\Services\WalletDetail::class)->whereNumber('wallet')->name('wallets.show');   // one wallet: accounts, ledger, actions, rules …
 Route::get('/services', App\Livewire\Admin\Services\ProductList::class)->name('services.index');     // mobile recharge, DPDC … (what customers buy)
 Route::get('/services/display', App\Livewire\Admin\Services\ServiceDisplay::class)->name('services.display');   // which tiles show on POS / customer panel
 

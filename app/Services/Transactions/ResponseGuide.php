@@ -138,6 +138,16 @@ final class ResponseGuide
     protected const ACTIVE = [Transaction::PENDING, Transaction::PROCESSING, Transaction::WAITING, Transaction::REVIEW, Transaction::FAILED];
 
     /**
+     * The whole guide, in order (first match wins), for the wallet page.
+     *
+     * @return list<array{key: string, pattern: string, what: string, todo: string}>
+     */
+    public static function entries(): array
+    {
+        return array_map(fn (array $e) => ['key' => $e[0], 'pattern' => $e[1], 'what' => $e[2], 'todo' => $e[3]], self::LIST);
+    }
+
+    /**
      * The first entry that fits any of the texts.
      *
      * @return array{key: string, what: string, todo: string}|null

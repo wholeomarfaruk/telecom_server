@@ -19,8 +19,8 @@ class AgentSimService extends Pivot
 
     public $incrementing = true;
 
-    /** What our own wallet account is. Actions can require one (ServiceAction::account_kind). */
-    public const KINDS = ['personal' => 'Personal', 'agent' => 'Agent'];
+    /** What our own wallet account is: the types bKash, Nagad, Rocket, Upay all offer. Actions can require one (ServiceAction::account_kind). */
+    public const KINDS = ['personal' => 'Personal', 'agent' => 'Agent', 'merchant' => 'Merchant'];
 
     protected $fillable = [
         'agent_sim_id', 'service_id', 'pin', 'pin_set_at', 'account_number', 'account_kind',

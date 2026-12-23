@@ -105,6 +105,12 @@
             class="shrink-0 h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border border-gray-200 bg-white text-sm font-medium text-gray-600">
             <i class="bx bx-wallet text-lg"></i> {{ $tk($balanceTotal) }}
         </button>
+        @if ($gaps->isNotEmpty())
+            <button type="button" wire:click="openDrawer('gaps')"
+                class="shrink-0 h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border border-amber-300 bg-amber-50 text-sm font-medium text-amber-700">
+                <i class="bx bx-error text-lg"></i> Gaps <span class="px-1.5 rounded-full text-xs bg-amber-500 text-white">{{ $gaps->count() }}</span>
+            </button>
+        @endif
     </div>
 
     @unless ($hasPin)
@@ -353,11 +359,11 @@
             x-transition:leave="transition ease-in duration-150" x-transition:leave-start="translate-x-0" x-transition:leave-end="translate-x-full"
             class="absolute right-0 top-0 h-full w-full max-w-md bg-white shadow-2xl flex flex-col">
             <div class="flex items-center gap-1 px-3 py-3 border-b border-gray-100">
-                @foreach (['cashout' => ['Cash out', 'bx-down-arrow-circle', $counts['cashout']], 'sms' => ['SMS', 'bx-message-square-detail', $attention], 'balance' => ['Balance', 'bx-wallet', 0]] as $key => [$label, $icon, $badge])
+                @foreach (['cashout' => ['Cash out', 'bx-down-arrow-circle', $counts['cashout']], 'sms' => ['SMS', 'bx-message-square-detail', $attention], 'balance' => ['Balance', 'bx-wallet', 0], 'gaps' => ['Gaps', 'bx-error', $gaps->count()]] as $key => [$label, $icon, $badge])
                     <button type="button" wire:click="openDrawer('{{ $key }}')"
                         class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg {{ $drawer === $key ? 'bg-gray-900 text-white' : 'text-gray-600 hover:bg-gray-100' }}">
                         <i class="bx {{ $icon }}"></i> {{ $label }}
-                        @if ($badge) <span class="px-1.5 rounded-full text-xs {{ $drawer === $key ? 'bg-white/20' : ($key === 'sms' ? 'bg-orange-500 text-white' : 'bg-emerald-600 text-white') }}">{{ $badge }}</span> @endif
+                        @if ($badge) <span class="px-1.5 rounded-full text-xs {{ $drawer === $key ? 'bg-white/20' : ($key === 'sms' ? 'bg-orange-500 text-white' : ($key === 'gaps' ? 'bg-amber-500 text-white' : 'bg-emerald-600 text-white')) }}">{{ $badge }}</span> @endif
                     </button>
                 @endforeach
                 <button type="button" @click="open = ''" class="ml-auto w-9 h-9 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-gray-100"><i class="bx bx-x text-2xl"></i></button>
@@ -425,6 +431,36 @@
                     @empty
                         <p class="px-4 py-8 text-center text-sm text-gray-400">No wallet account set up.</p>
                     @endforelse
+                @elseif ($drawer === 'gaps')
+                    <div class="px-4 py-2.5 bg-amber-50/70 text-xs text-amber-800" lang="bn">
+                        SMS ছাড়া টাকা নড়েছে (অ্যাপে করা লেনদেন?)। রসিদ / স্ক্রিনশট বা পরে আসা SMS একটা একটা করে যোগ হয়, সব পাওয়া গেলে মিটে যায়।
+                    </div>
+                    <p class="px-4 py-2.5 bg-gray-50 text-sm font-semibold text-gray-600">Open ({{ $drawerData['open']->count() }})</p>
+                    <div class="divide-y divide-gray-100">
+                        @forelse ($drawerData['open'] as $gap)
+                            @include('livewire.admin.transactions.partials.gap-row', ['gap' => $gap, 'kp' => 'd', 'full' => true])
+                        @empty
+                            <p class="px-4 py-8 text-center text-sm text-gray-400">Every balance adds up.</p>
+                        @endforelse
+                    </div>
+                    @if ($drawerData['sorted']->count())
+                        <p class="px-4 py-2.5 bg-gray-50 text-sm font-semibold text-gray-500">Sorted lately</p>
+                        <div class="divide-y divide-gray-100">
+                            @foreach ($drawerData['sorted'] as $gap)
+                                <div wire:key="dgs-{{ $gap->id }}" class="px-4 py-2.5 text-xs text-gray-600" lang="bn">
+                                    <p class="text-gray-800"><b>{{ $gap->account?->service?->name }}</b> · {{ \App\Services\Transactions\TransactionService::accountLabel($gap->account) }}
+                                        <span class="text-gray-400">· {{ local_time($gap->created_at)?->format('d M, h:i A') }}</span></p>
+                                    @if ($gap->status === 'done')
+                                        <p class="mt-0.5 text-emerald-700"><i class="bx bx-check-circle"></i> ব্যালেন্স মিলেছে{{ $gap->real_balance !== null ? ' — ৳' . number_format((float) $gap->real_balance, 2) : '' }}</p>
+                                    @else
+                                        <p class="mt-0.5"><span class="text-emerald-700"><i class="bx bx-check-circle"></i> মিটেছে</span> · ৳{{ number_format(abs((float) $gap->gap), 2) }} {{ (float) $gap->gap < 0 ? 'কম' : 'বেশি' }} ছিল
+                                            @if ($gap->explained_note) · {{ \Illuminate\Support\Str::limit($gap->explained_note, 90) }} @endif
+                                            @if ($gap->explainedBy) · {{ $gap->explainedBy->name }} @endif</p>
+                                    @endif
+                                </div>
+                            @endforeach
+                        </div>
+                    @endif
                 @endif
             </div>
         </div>

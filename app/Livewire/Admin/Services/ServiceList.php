@@ -584,6 +584,25 @@ class ServiceList extends Component
         return \App\Support\UssdScriptCheck::rulesError($rules);
     }
 
+    /** From the wallet page: ?edit=ID opens the wallet's form, ?actions=ID&tab=sms its actions / SMS rules. */
+    public function mount(): void
+    {
+        if (! auth()->user()->can('service.manage')) {
+            return;
+        }
+        $edit = (int) request()->query('edit');
+        $actions = (int) request()->query('actions');
+        if ($edit && Service::whereKey($edit)->exists()) {
+            $this->openService($edit);
+        } elseif ($actions && Service::whereKey($actions)->exists()) {
+            $this->openActions($actions, request()->query('tab') === 'sms' ? 'sms' : 'actions');
+            $action = (int) request()->query('action');
+            if ($action && ServiceAction::where('service_id', $actions)->whereKey($action)->exists()) {
+                $this->editAction($action);
+            }
+        }
+    }
+
     public function render(): mixed
     {
         abort_unless(auth()->user()->can('service.view'), 403);

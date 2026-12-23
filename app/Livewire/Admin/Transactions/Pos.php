@@ -31,7 +31,7 @@ class Pos extends Component
     #[Url(except: '')]
     public string $search = '';
 
-    /** Quick view drawer: '' (closed) | cashout | sms | balance. */
+    /** Quick view drawer: '' (closed) | cashout | sms | balance | gaps. */
     public string $drawer = '';
 
     /** Drawer SMS list: all | check | fake | money. */
@@ -903,7 +903,7 @@ class Pos extends Component
 
     public function openDrawer(string $name): void
     {
-        $this->drawer = in_array($name, ['cashout', 'sms', 'balance'], true) ? $name : '';
+        $this->drawer = in_array($name, ['cashout', 'sms', 'balance', 'gaps'], true) ? $name : '';
     }
 
     /** Today's wallet SMS (fake ones included), newest first. */
@@ -929,6 +929,15 @@ class Pos extends Component
                 ->when($this->smsFilter === 'fake', fn ($q) => $q->where(fn ($w) => $w->where('outcome', 'spoof')->orWhereIn('flag', ['suspicious', 'fake'])))
                 ->when($this->smsFilter === 'money', fn ($q) => $q->whereIn('outcome', ['money_in', 'confirmed']))
                 ->limit(200)->get()],
+            // Balance didn't add up: every open one of the week, and what was sorted lately (time-wise).
+            'gaps' => [
+                'open' => \App\Models\BalanceCheck::with(['account.service', 'account.sim.agentDevice'])
+                    ->whereIn('status', [...\App\Models\BalanceCheck::OPEN, \App\Models\BalanceCheck::PENDING])
+                    ->where('created_at', '>=', now()->subDays(7))->latest('id')->limit(100)->get(),
+                'sorted' => \App\Models\BalanceCheck::with(['account.service', 'account.sim.agentDevice', 'explainedBy:id,name'])
+                    ->whereIn('status', [\App\Models\BalanceCheck::EXPLAINED, \App\Models\BalanceCheck::DONE])
+                    ->where('updated_at', '>=', now()->subDays(3))->latest('updated_at')->limit(50)->get(),
+            ],
             default => [],
         };
     }

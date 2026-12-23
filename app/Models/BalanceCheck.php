@@ -36,6 +36,11 @@ class BalanceCheck extends Model
         ];
     }
 
+    public function explainedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'explained_by');
+    }
+
     public function account(): BelongsTo
     {
         return $this->belongsTo(AgentSimService::class, 'agent_sim_service_id');
