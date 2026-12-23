@@ -55,7 +55,13 @@
         </div>
     </div>
 
+    @assets
+        <meta name="face-models" content="{{ asset('models/human') }}/">
+        @vite('resources/js/face.js')
+    @endassets
+
     <div class="grid lg:grid-cols-3 gap-4 items-start">
+        <div class="space-y-4">
         {{-- ── Their numbers ── --}}
         <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
             <div class="flex items-center justify-between px-4 py-3 border-b border-gray-100">
@@ -104,6 +110,39 @@
                 <p class="px-4 py-6 text-center text-xs text-gray-400">No number saved yet. They are saved by themselves when a transaction for this customer is done — or add them here.</p>
             @endif
             <p class="px-4 py-2 text-[11px] text-gray-400 border-t border-gray-50">A number saved here picks this customer by itself on the POS (only if no other customer has it).</p>
+        </div>
+
+        {{-- ── Face: the customer panel's camera knows them (only to bring up their numbers) ── --}}
+        @php $canFace = auth()->user()->canAny(['profile.edit', 'transaction.manage']); $photo = $faces->firstWhere('photo_path', '!=', null); @endphp
+        <div class="bg-white rounded-2xl border border-gray-200 p-4">
+            <div class="flex items-center gap-3">
+                @if ($photo)
+                    <img src="{{ route('admin.customers.faces.photo', $photo->id) }}?v={{ $photo->updated_at?->getTimestamp() }}" alt="" class="w-14 h-14 rounded-xl object-cover bg-gray-100">
+                @else
+                    <span class="w-14 h-14 rounded-xl bg-gray-100 text-gray-300 flex items-center justify-center"><i class="bx bx-face text-3xl"></i></span>
+                @endif
+                <div class="min-w-0 flex-1 text-sm">
+                    <p class="font-semibold text-gray-800">Face</p>
+                    @if ($faces->isNotEmpty())
+                        <p class="text-xs text-gray-500">Known on the tablet{{ ($last = $faces->max('last_matched_at')) ? ' · last seen ' . local_time($last)->diffForHumans() : '' }} · {{ $faces->sum('matches') }}× quick</p>
+                    @else
+                        <p class="text-xs text-gray-400">Not saved: the tablet doesn't know them yet.</p>
+                    @endif
+                </div>
+            </div>
+            @if ($canFace)
+                <div class="mt-3 flex gap-2">
+                    <button type="button" wire:click="openFace" class="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium text-indigo-700 bg-indigo-50 rounded-lg hover:bg-indigo-100">
+                        <i class="bx bx-camera"></i> {{ $faces->isNotEmpty() ? 'Capture again' : 'Capture face' }}
+                    </button>
+                    @if ($faces->isNotEmpty())
+                        <button type="button" wire:click="forgetFaces" wire:confirm="Remove {{ $profile->display_name }}'s face? The tablet won't know them any more."
+                            class="px-3 py-2 text-sm font-medium text-red-600 border border-red-200 rounded-lg hover:bg-red-50">Remove</button>
+                    @endif
+                </div>
+            @endif
+            @unless ($faceOn) <p class="mt-2 text-xs text-amber-700">The camera is off (Customers → Faces).</p> @endunless
+        </div>
         </div>
 
         {{-- ── Khata / transactions ── --}}
@@ -303,4 +342,73 @@
             </form>
         </div>
     </div>
+    {{-- Capture a face: this device's camera, or the counter tablet --}}
+    @if ($faceModal)
+        <div class="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/50 p-4" @if ($faceTablet) wire:poll.2s="checkTablet" @endif>
+            <div class="w-full max-w-md bg-white rounded-2xl shadow-xl overflow-hidden">
+                <div class="flex items-center justify-between px-4 py-3 border-b border-gray-100">
+                    <h2 class="text-base font-semibold text-gray-900">Capture {{ $profile->display_name }}'s face</h2>
+                    <button type="button" wire:click="closeFace" class="w-8 h-8 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-gray-100"><i class="bx bx-x text-xl"></i></button>
+                </div>
+
+                @if ($faceTablet)
+                    <div class="p-6 text-center">
+                        <i class="bx bx-loader-alt bx-spin text-3xl text-indigo-500"></i>
+                        <p class="mt-2 text-sm font-medium text-gray-800">Waiting for the tablet…</p>
+                        <p class="text-xs text-gray-500">The customer stands in front of the counter tablet and looks at it. It saves by itself (up to 3 minutes).</p>
+                        <button type="button" wire:click="closeFace" class="mt-4 px-4 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg">Cancel</button>
+                    </div>
+                @else
+                    <div wire:ignore class="p-4"
+                        x-data="{
+                            codes: [], photo: null, why: null, state: 'off', timer: null,
+                            get message() {
+                                if (this.state === 'off') return 'Starting the camera…';
+                                if (this.state === 'error') return 'The camera did not start (allow it in the browser).';
+                                if (this.state === 'saving') return 'Saving…';
+                                return ({ none: 'Customer looks at the camera', far: 'A little closer', turned: 'Look straight', unclear: 'Hold still' })[this.why] || 'Good, hold still…';
+                            },
+                            async init() {
+                                for (let i = 0; i < 100 && !window.FaceKit; i++) await new Promise(r => setTimeout(r, 200));
+                                try { await FaceKit.ready(); await FaceKit.start(this.$refs.v); this.state = 'on'; this.loop() }
+                                catch (e) { this.state = 'error' }
+                            },
+                            destroy() { clearTimeout(this.timer); window.FaceKit && FaceKit.stop(this.$refs.v) },
+                            async loop() {
+                                if (this.state !== 'on') return;
+                                const r = await FaceKit.read(this.$refs.v, { minSize: 0.2 }).catch(() => ({ ok: false, why: 'none' }));
+                                this.why = r.ok ? null : r.why;
+                                if (r.ok) {
+                                    if (!this.photo) this.photo = FaceKit.photo(this.$refs.v, r.box);
+                                    this.codes.push(r.embedding);
+                                    if (this.codes.length >= 3) { this.state = 'saving'; await $wire.saveFace(this.codes, this.photo); return }
+                                }
+                                this.timer = setTimeout(() => this.loop(), r.ok ? 700 : 400);
+                            },
+                        }">
+                        <div class="relative mx-auto w-56 h-56 rounded-full overflow-hidden bg-gray-900 ring-4" :class="codes.length ? 'ring-emerald-400' : 'ring-indigo-100'">
+                            <video x-ref="v" class="w-full h-full object-cover -scale-x-100" autoplay muted playsinline></video>
+                        </div>
+                        <p class="mt-3 text-center text-sm font-medium" :class="why || state === 'error' ? 'text-amber-700' : 'text-gray-800'" x-text="message"></p>
+                        <div class="mt-2 flex justify-center gap-2">
+                            <template x-for="n in 3"><span class="w-2.5 h-2.5 rounded-full" :class="codes.length >= n ? 'bg-emerald-500' : 'bg-gray-200'"></span></template>
+                        </div>
+                    </div>
+
+                    @if ($tablets->isNotEmpty())
+                        <div class="px-4 pb-4">
+                            <p class="text-xs font-medium text-gray-500 mb-2">Or the customer stands in front of the counter tablet:</p>
+                            <div class="flex flex-wrap gap-2">
+                                @foreach ($tablets as $t)
+                                    <button type="button" wire:click="askTablet({{ $t->id }})" class="inline-flex items-center gap-1.5 px-3 py-2 text-sm text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50">
+                                        <i class="bx bx-tab"></i> {{ $t->name }}
+                                    </button>
+                                @endforeach
+                            </div>
+                        </div>
+                    @endif
+                @endif
+            </div>
+        </div>
+    @endif
 </div>

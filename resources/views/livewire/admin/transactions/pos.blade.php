@@ -182,6 +182,7 @@
                                 <span class="block text-[11px] text-gray-400 truncate">
                                     {{ local_time($tx->created_at)?->format('h:i A') }} · {{ $tx->reference }}
                                     @if ($tx->customer_name) · {{ $tx->customer_name }} @endif
+                                    @if ($tx->face_score !== null) <i class="bx bx-face text-indigo-500" title="Customer known by face on the tablet ({{ number_format((float) $tx->face_score * 100) }}% sure). Check it is them."></i> @endif
                                     @if ($tx->channel === 'customer') · <span class="text-indigo-500">customer</span> @endif
                                     @if ($tx->phone) · {{ $tx->simLabel() }} @endif
                                 </span>

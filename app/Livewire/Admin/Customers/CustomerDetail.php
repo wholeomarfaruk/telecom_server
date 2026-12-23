@@ -3,12 +3,14 @@
 namespace App\Livewire\Admin\Customers;
 
 use App\Models\CustomerAccount;
+use App\Models\CustomerFace;
 use App\Models\CustomerEntry;
 use App\Models\Product;
 use App\Models\Profile;
 use App\Models\Service;
 use App\Models\Transaction;
 use App\Services\Customers\CustomerBook;
+use App\Services\Customers\FaceBook;
 use App\Services\Transactions\ActionPin;
 use App\Services\Transactions\TransactionException;
 use App\Services\Transactions\TransactionService;
@@ -55,10 +57,80 @@ class CustomerDetail extends Component
     public string $entryNote = '';
     public string $entryPin = '';
 
+    // Face (the customer panel's camera knows them: quick requests)
+    public bool $faceModal = false;
+    public ?int $faceTablet = null;   // asked this tablet to capture; waiting
+
     public function mount(Profile $profile): void
     {
         abort_unless(auth()->user()->canAny(['transaction.view', 'profile.view']), 403);
         $this->profile = $profile;
+    }
+
+    // ── Face ────────────────────────────────────────────────────────────
+
+    protected function faceEdit(): void
+    {
+        abort_unless(auth()->user()->canAny(['profile.edit', 'transaction.manage']), 403);
+    }
+
+    public function openFace(): void
+    {
+        $this->faceEdit();
+        $this->faceModal = true;
+    }
+
+    public function closeFace(): void
+    {
+        if ($this->faceTablet) {
+            FaceBook::cancelAsk($this->faceTablet);
+        }
+        $this->reset(['faceModal', 'faceTablet']);
+    }
+
+    /** Captured with this computer's / phone's camera (the customer in front of it). */
+    public function saveFace(mixed $embeddings, ?string $photo = null): void
+    {
+        $this->faceEdit();
+        $book = app(FaceBook::class);
+        $codes = collect(is_array($embeddings) ? $embeddings : [])->take(5)->map(fn ($e) => FaceBook::code($e))->filter()->values();
+        if ($codes->isEmpty()) {
+            $this->dispatch('toast', ['type' => 'warning', 'message' => 'No clear face: try again.']);
+
+            return;
+        }
+        $tmp = $book->storeTemp($photo);
+        foreach ($codes as $i => $code) {
+            $book->addCode($this->profile, $code, 'admin', $i === 0 ? $tmp : null, auth()->user());
+        }
+        $this->reset(['faceModal', 'faceTablet']);
+        $this->dispatch('toast', ['type' => 'success', 'message' => 'Face saved: the tablet will know ' . $this->profile->display_name]);
+    }
+
+    /** The counter tablet captures it (the customer stands in front of it). */
+    public function askTablet(int $userId): void
+    {
+        $this->faceEdit();
+        abort_unless(FaceBook::tablets()->contains('id', $userId), 404);
+        FaceBook::askTablet($userId, $this->profile, auth()->user());
+        $this->faceTablet = $userId;
+    }
+
+    /** Polled while the tablet is asked: done when its ask is gone. */
+    public function checkTablet(): void
+    {
+        if ($this->faceTablet && ! FaceBook::tabletAsk($this->faceTablet)) {
+            $this->faceTablet = null;
+            $this->faceModal = false;
+            $this->dispatch('toast', ['type' => 'success', 'message' => 'Tablet finished. Faces saved: ' . CustomerFace::where('profile_id', $this->profile->id)->count()]);
+        }
+    }
+
+    public function forgetFaces(): void
+    {
+        $this->faceEdit();
+        $n = app(FaceBook::class)->forget($this->profile);
+        $this->dispatch('toast', ['type' => 'success', 'message' => "Face removed ({$n})"]);
     }
 
     public function updatingTab(): void
@@ -302,6 +374,10 @@ class CustomerDetail extends Component
             'bills' => Product::where('category', 'bill_payment')->orderBy('sort_order')->get(['id', 'name']),
             'typeOptions' => $this->typeOptions(),
             'hasPin' => app(ActionPin::class)->isSet(auth()->user()),
+            'faces' => CustomerFace::where('profile_id', $this->profile->id)->where('status', CustomerFace::APPROVED)
+                ->orderByDesc('id')->get(['id', 'photo_path', 'source', 'matches', 'last_matched_at', 'updated_at']),
+            'tablets' => $this->faceModal ? FaceBook::tablets() : collect(),
+            'faceOn' => FaceBook::enabled(),
         ])->layout('layouts.admin.admin');
     }
 }

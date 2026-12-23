@@ -131,6 +131,8 @@
                     </svg>
                     <h1 x-cloak x-bind:class="!$store.sidebar.expanded && show ? visibleClass : '' || !$store.sidebar.expanded ? 'sm:hidden' : ''">
                         Customers</h1>
+                    @php $newFaces = \App\Models\CustomerFace::where('status', 'pending')->count(); @endphp
+                    @if ($newFaces) <span class="ml-auto px-1.5 rounded-full text-xs bg-amber-500 text-white" title="New faces to link">{{ $newFaces }}</span> @endif
                 </a>
                 @endcan
                 @can('cash.view')

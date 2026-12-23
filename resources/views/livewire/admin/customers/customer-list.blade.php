@@ -27,6 +27,10 @@
                 <input wire:model.live.debounce.300ms="search" type="search" placeholder="Name, nickname (1st meter, Rasel) or any number — own SIM, mother's number, bKash, meter…"
                     autocomplete="off" data-lpignore="true" data-1p-ignore class="{{ $field }} w-full pl-9 pr-3">
             </div>
+            @php $newFaces = \App\Models\CustomerFace::where('status', 'pending')->count(); @endphp
+            <a href="{{ route('admin.customers.faces') }}" wire:navigate class="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg text-sm font-medium border {{ $newFaces ? 'border-amber-300 bg-amber-50 text-amber-800' : 'border-gray-200 bg-white text-gray-600' }} hover:bg-gray-50">
+                <i class="bx bx-face"></i> Faces @if ($newFaces) <span class="px-1.5 rounded-full text-xs bg-amber-500 text-white">{{ $newFaces }} new</span> @endif
+            </a>
             @can('profile.create')
                 <button type="button" wire:click="openAdd" class="h-9 inline-flex items-center gap-1.5 px-4 rounded-lg text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700">
                     <i class="bx bx-user-plus"></i> Add customer

@@ -10,6 +10,12 @@
       "assets/fancybox-C6HAUHTn.css"
     ]
   },
+  "node_modules/@vladmandic/human/dist/human.esm.js": {
+    "file": "assets/human.esm-BtVauB-X.js",
+    "name": "human.esm",
+    "src": "node_modules/@vladmandic/human/dist/human.esm.js",
+    "isDynamicEntry": true
+  },
   "node_modules/boxicons/fonts/boxicons.eot": {
     "file": "assets/boxicons-CSrLvhY_.eot",
     "src": "node_modules/boxicons/fonts/boxicons.eot"
@@ -31,7 +37,7 @@
     "src": "node_modules/boxicons/fonts/boxicons.woff2"
   },
   "resources/css/admin.css": {
-    "file": "assets/admin-CnmjwEKL.css",
+    "file": "assets/admin-CW4tSLQr.css",
     "src": "resources/css/admin.css",
     "isEntry": true,
     "name": "admin",
@@ -40,7 +46,7 @@
     ]
   },
   "resources/css/app.css": {
-    "file": "assets/app-DHfIKcG3.css",
+    "file": "assets/app-DICz5Ckj.css",
     "src": "resources/css/app.css",
     "isEntry": true,
     "name": "app",
@@ -64,6 +70,15 @@
     "isEntry": true,
     "imports": [
       "_fancybox-OdU4McDn.js"
+    ]
+  },
+  "resources/js/face.js": {
+    "file": "assets/face-Dc069dGv.js",
+    "name": "face",
+    "src": "resources/js/face.js",
+    "isEntry": true,
+    "dynamicImports": [
+      "node_modules/@vladmandic/human/dist/human.esm.js"
     ]
   },
   "resources/sass/admin.scss": {

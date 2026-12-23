@@ -9,6 +9,7 @@
     "dependencies": {
         "@fancyapps/ui": "^6.1.10",
         "@splidejs/splide": "^4.1.4",
+        "@vladmandic/human": "^3.3.6",
         "alpinejs": "^3.15.8",
         "axios": "^1.7.4",
         "boxicons": "^2.1.4",

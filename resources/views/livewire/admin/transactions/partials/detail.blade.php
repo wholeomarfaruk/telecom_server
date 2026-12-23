@@ -36,7 +36,7 @@
                             ['SMS rule', $detail->kind !== 'cash_out_received' && $detail->smsRule ? $detail->smsRule->code : null],
                             ['Operator', $detail->operator ? strtoupper($detail->operator) : null],
                             ['Account type', $detail->account_type],
-                            ['Customer', $detail->profile ? $detail->profile->display_name . ($detail->profile->phone ? ' · ' . $detail->profile->phone : '') : $detail->customer_name],
+                            ['Customer', ($detail->profile ? $detail->profile->display_name . ($detail->profile->phone ? ' · ' . $detail->profile->phone : '') : $detail->customer_name) ? ($detail->profile ? $detail->profile->display_name . ($detail->profile->phone ? ' · ' . $detail->profile->phone : '') : $detail->customer_name) . ($detail->face_score !== null ? ' · known by face (' . number_format((float) $detail->face_score * 100) . '%)' : '') : null],
                             ['TrxID', $detail->trx_id],
                             ['Our number', $detail->account_number],
                             ['Phone', $detail->simLabel(' · ')],

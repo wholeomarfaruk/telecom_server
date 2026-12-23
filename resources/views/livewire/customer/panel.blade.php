@@ -14,6 +14,13 @@
     x-init="touch()" @input="touch()" @click="touch()" x-effect="$wire.step; touch()"
     @kiosk-logout.window="$wire.set('logoutModal', true)">
 
+    @if ($faceOn)
+        @assets
+            <meta name="face-models" content="{{ asset('models/human') }}/">
+            @vite('resources/js/face.js')
+        @endassets
+    @endif
+
     @if (session('sent'))
         <div x-data="{ show: true }" x-init="setTimeout(() => show = false, 10000)" x-show="show" x-transition
             class="rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-4 text-base text-emerald-700 flex items-center gap-3">
@@ -22,6 +29,13 @@
     @endif
 
     <div class="bg-white rounded-3xl shadow-sm border border-gray-200 p-5 sm:p-6">
+        {{-- The camera knows this customer: just their name, one line. --}}
+        @if ($faceName)
+            <p class="-mt-1 mb-3 flex items-center gap-2 text-base font-semibold text-indigo-700 truncate">
+                <span aria-hidden="true">👋</span> <span class="truncate">{{ $faceName }}</span>
+            </p>
+        @endif
+
         {{-- Progress --}}
         <div class="flex items-center gap-2 mb-6">
             @foreach ($steps as $n => $label)
@@ -87,6 +101,24 @@
                         </p>
                     @endif
                 </div>
+                {{-- Their numbers (camera knows them): tap the number, or the number with its usual amount. One row, swipe for more. --}}
+                @if ($quick)
+                    <div class="flex gap-2 overflow-x-auto snap-x pb-1 -mx-1 px-1 [scrollbar-width:none]">
+                        @foreach ($quick as $i => $q)
+                            <div wire:key="qn-{{ $i }}-{{ $q['number'] }}" class="snap-start shrink-0 flex rounded-2xl border-2 border-indigo-100 bg-indigo-50/50 overflow-hidden">
+                                <button type="button" wire:click="pickNumber({{ $i }})" class="px-3 py-2 text-left hover:bg-indigo-100 active:scale-[.98] transition">
+                                    <span class="block text-base font-semibold font-mono text-indigo-800 leading-tight">{{ $q['shown'] }}</span>
+                                    @if ($q['label']) <span class="block text-xs text-gray-500 leading-tight truncate max-w-[8rem]">{{ $q['label'] }}</span> @endif
+                                </button>
+                                @if ($q['amount'])
+                                    <button type="button" wire:click="pickNumber({{ $i }}, true)" class="px-3 py-2 border-l-2 border-indigo-100 bg-white text-base font-bold text-emerald-700 hover:bg-emerald-50 active:scale-[.98] transition">
+                                        ৳{{ \App\Models\Product::amountText($q['amount']) }}
+                                    </button>
+                                @endif
+                            </div>
+                        @endforeach
+                    </div>
+                @endif
                 @include('livewire.customer.partials.keypad')
                 <div class="flex gap-3">
                     <button type="button" wire:click="back" class="{{ $prev }}"><i class="bx bx-chevron-left"></i> পিছনে</button>
@@ -217,6 +249,108 @@
             </div>
         </div>
     @endif
+
+    {{-- The camera (small, in the corner so people see it is on). Reads a face only on the first two screens,
+         and sends its face code only when a new face comes. Nothing shows on the screen for it. --}}
+    @if ($faceOn)
+        <div wire:ignore class="fixed bottom-3 right-3 z-40" x-show="on" x-cloak
+            x-data="{
+                on: false, last: null, goneAt: 0, busy: false, timer: null,
+                async init() {
+                    const awake = () => { try { navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {}) } catch (e) {} };
+                    awake();
+                    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && awake());
+                    window.addEventListener('face-reset', () => { this.last = null });
+                    for (let i = 0; i < 100 && !window.FaceKit; i++) await new Promise(r => setTimeout(r, 200));
+                    if (!window.FaceKit || !FaceKit.supported()) return;
+                    try {
+                        await FaceKit.ready();
+                        await FaceKit.start(this.$refs.v);
+                        this.on = true;
+                        this.loop();
+                    } catch (e) { this.on = false }
+                },
+                async loop() {
+                    clearTimeout(this.timer);
+                    if ($wire.step <= 2 && !this.busy && !document.getElementById('face-ask')) {
+                        this.busy = true;
+                        try {
+                            const r = await FaceKit.read(this.$refs.v);
+                            if (r.ok) {
+                                this.goneAt = 0;
+                                if (!this.last || FaceKit.same(this.last, r.embedding) < 0.6) {
+                                    this.last = r.embedding;
+                                    await $wire.faceSeen(r.embedding, FaceKit.photo(this.$refs.v, r.box));
+                                }
+                            } else if (r.why === 'none' && this.last) {
+                                this.goneAt = this.goneAt || Date.now();
+                                if (Date.now() - this.goneAt > 15000) {
+                                    this.last = null;
+                                    this.goneAt = 0;
+                                    if ($wire.step === 1) $wire.faceGone();
+                                }
+                            }
+                        } catch (e) {}
+                        this.busy = false;
+                    }
+                    this.timer = setTimeout(() => this.loop(), 500);
+                },
+            }">
+            <video x-ref="v" id="face-cam" class="w-14 h-14 rounded-full object-cover ring-2 ring-white shadow-lg opacity-80 -scale-x-100" autoplay muted playsinline></video>
+        </div>
+    @endif
+
+    {{-- Staff asked (from the customer's page) to save a customer's face on this tablet. --}}
+    @if ($ask)
+        <div id="face-ask" wire:key="ask-{{ $ask['token'] }}"
+            x-data="{
+                token: @js($ask['token']), own: false, codes: [], photo: null, why: null, done: false, timer: null, message: 'ক্যামেরার দিকে সোজা তাকান',
+                async init() {
+                    for (let i = 0; i < 100 && !window.FaceKit; i++) await new Promise(r => setTimeout(r, 200));
+                    try {
+                        await FaceKit.ready();
+                        const shared = document.getElementById('face-cam')?.srcObject;
+                        if (shared) { this.$refs.v.srcObject = shared; await this.$refs.v.play().catch(() => {}) }
+                        else { await FaceKit.start(this.$refs.v); this.own = true }
+                        this.loop();
+                    } catch (e) { this.message = 'ক্যামেরা চালু হয়নি'; this.why = 'camera' }
+                },
+                destroy() { clearTimeout(this.timer); if (this.own) FaceKit.stop(this.$refs.v) },
+                async loop() {
+                    if (this.done) return;
+                    const r = await FaceKit.read(this.$refs.v, { minSize: 0.22 }).catch(() => ({ ok: false, why: 'none' }));
+                    this.why = r.ok ? null : r.why;
+                    this.message = ({ none: 'ক্যামেরার দিকে সোজা তাকান', far: 'আরেকটু কাছে আসুন', turned: 'সোজা তাকান', unclear: 'একটু স্থির থাকুন' })[this.why] || 'ঠিক আছে, একটু স্থির থাকুন…';
+                    if (r.ok) {
+                        if (!this.photo) this.photo = FaceKit.photo(this.$refs.v, r.box);
+                        this.codes.push(r.embedding);
+                        if (this.codes.length >= 3) {
+                            this.done = true;
+                            this.message = 'সেভ হচ্ছে…';
+                            await $wire.enrollFace(this.token, this.codes, this.photo);
+                            return;
+                        }
+                    }
+                    this.timer = setTimeout(() => this.loop(), r.ok ? 700 : 400);
+                },
+                cancel() { this.done = true; clearTimeout(this.timer); $wire.skipAsk(this.token) },
+            }"
+            class="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-6" role="dialog">
+            <div class="w-full max-w-sm rounded-3xl bg-white p-6 text-center shadow-2xl">
+                <p class="text-sm font-medium text-gray-500">স্টাফ চেহারা সেভ করছেন</p>
+                <p class="mt-1 text-2xl font-bold text-gray-900 truncate">{{ $ask['name'] }}</p>
+                <div wire:ignore class="relative mx-auto mt-4 w-56 h-56 rounded-full overflow-hidden bg-gray-900 ring-4" :class="done ? 'ring-emerald-500' : 'ring-indigo-200'">
+                    <video x-ref="v" class="w-full h-full object-cover -scale-x-100" autoplay muted playsinline></video>
+                </div>
+                <p class="mt-4 text-lg font-semibold" :class="why ? 'text-amber-600' : 'text-gray-800'" x-text="message"></p>
+                <div class="mt-3 flex justify-center gap-2">
+                    <template x-for="n in 3"><span class="w-3 h-3 rounded-full" :class="codes.length >= n ? 'bg-emerald-500' : 'bg-gray-200'"></span></template>
+                </div>
+                <button type="button" @click="cancel()" class="mt-5 w-full py-3 rounded-2xl border-2 border-gray-200 text-gray-600 text-base font-medium">বাতিল</button>
+            </div>
+        </div>
+    @endif
+
 
     {{-- Logout: staff only (account password) --}}
     <div x-cloak x-data="{ open: @entangle('logoutModal') }" x-show="open" x-transition
