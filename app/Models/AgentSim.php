@@ -54,6 +54,7 @@ class AgentSim extends Model
         return $this->belongsToMany(Service::class, 'agent_sim_service')
             ->using(AgentSimService::class)
             ->withPivot(['id', 'pin_set_at', 'account_number', 'daily_limit', 'balance', 'balance_updated_at', 'settings', 'is_active'])
+            ->wherePivotNull('removed_at')
             ->withTimestamps();
     }
 

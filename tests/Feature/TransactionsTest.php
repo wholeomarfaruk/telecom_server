@@ -1631,6 +1631,53 @@ class TransactionsTest extends TestCase
         $this->assertSame(1, Transaction::cashOuts()->where('status', Transaction::UNSETTLED)->count());
     }
 
+    public function test_a_wallet_sim_we_no_longer_have_is_removed_keeping_its_history_and_can_come_back(): void
+    {
+        [$phone2, $account2] = $this->secondPhone(0);   // our other SIM: 01711000099
+        $old = $this->service()->send($this->service()->createRequest(['service_action_id' => $this->cashIn->id, 'number' => '01711000099', 'amount' => 100,
+            'preferred_account_id' => $this->bkash->id], $this->admin), $this->admin, '1234', 'paid');
+        $this->assertSame(Transaction::PAY_TRANSFER, $old->payment_status, 'ours then: an own transfer');
+        // It ran a job itself: it has history of its own.
+        $ran = Transaction::forceCreate(['reference' => 'RAN2', 'kind' => 'request', 'direction' => '-', 'status' => Transaction::SUCCESSFUL,
+            'product_id' => $this->cashIn->product_id, 'service_id' => $this->bkash->service_id, 'customer_number' => '01911000555', 'amount' => 50,
+            'agent_sim_service_id' => $account2->id]);
+
+        // Given away: removed, not deleted (it has history).
+        Livewire::actingAs($this->admin)->test(\App\Livewire\Admin\Agents\AgentDetail::class, ['agent' => $phone2])
+            ->call('removeAssignment', $account2->id)->assertHasNoErrors();
+        $gone = AgentSimService::withRemoved()->find($account2->id);
+        $this->assertNotNull($gone->removed_at);
+        $this->assertNull($gone->pin, 'its PIN is dropped');
+        $this->assertFalse($gone->is_active);
+        $this->assertNull(AgentSimService::find($account2->id), 'not in any list, the router or balances');
+        $this->assertNull(AgentSimService::ownByNumber($this->bkash->service_id, '01711000099'), 'no longer our own number');
+        $this->assertSame(Transaction::PAY_TRANSFER, $old->fresh()->payment_status, 'old history stays as it was');
+        $this->assertSame($account2->id, $ran->fresh()->agent_sim_service_id, 'its jobs still point at it');
+        $this->assertSame($account2->id, $ran->fresh()->account?->id, 'and show it');
+
+        // Now a customer's number: a normal sale.
+        $sale = $this->service()->send($this->service()->createRequest(['service_action_id' => $this->cashIn->id, 'number' => '01711000099', 'amount' => 100,
+            'preferred_account_id' => $this->bkash->id], $this->admin), $this->admin, '1234', 'paid', 110);
+        $this->assertSame(Transaction::PAY_PAID, $sale->payment_status);
+
+        // The SIM came back: Add back, then set the PIN and turn it on.
+        Livewire::actingAs($this->admin)->test(\App\Livewire\Admin\Agents\AgentDetail::class, ['agent' => $phone2])
+            ->call('addBackAssignment', $account2->id)->assertSet('assignmentId', $account2->id);
+        $this->assertNull($account2->fresh()->removed_at);
+        $this->assertNotNull(AgentSimService::ownByNumber($this->bkash->service_id, '01711000099'), 'ours again');
+
+        // A wallet added by mistake (no history) is simply deleted.
+        $spare = AgentSimService::create(['agent_sim_id' => $account2->agent_sim_id, 'service_id' => $this->nagadServiceId(), 'is_active' => true]);
+        Livewire::actingAs($this->admin)->test(\App\Livewire\Admin\Agents\AgentDetail::class, ['agent' => $phone2])
+            ->call('removeAssignment', $spare->id);
+        $this->assertNull(AgentSimService::withRemoved()->find($spare->id));
+    }
+
+    protected function nagadServiceId(): int
+    {
+        return \App\Models\Service::firstOrCreate(['code' => 'nagad_test'], ['name' => 'Nagad test', 'is_active' => true])->id;
+    }
+
     public function test_send_to_our_own_sim_is_an_own_transfer_not_a_sale(): void
     {
         [, $account2] = $this->secondPhone(9000);   // our other SIM: 01711000099, the richest
@@ -2282,10 +2329,10 @@ class TransactionsTest extends TestCase
         Livewire::test(\App\Livewire\Admin\Agents\AgentDetail::class, ['agent' => $this->phone])
             ->call('openServices', $this->bkash->agent_sim_id)->call('editAssignment', $this->bkash->id)
             ->set('assignLimits', 'send_money: 30000/day')->call('saveAssignment')->assertHasNoErrors()
-            ->assertSee('today ৳1,200 / 30,000');
+            ->assertSee('today ৳1,200.00 / 30,000.00');
         $this->assertSame(30000.0, (float) $this->bkash->fresh()->limits['send_money']['day']);
 
-        Livewire::test(Pos::class)->call('openDrawer', 'balance')->assertSee('৳28,800 left today');
+        Livewire::test(Pos::class)->call('openDrawer', 'balance')->assertSee('৳28,800.00 left today');
     }
 
     // ── Seeded wallet limits ────────────────────────────────────────────

@@ -234,7 +234,7 @@ class Transaction extends Model
 
     public function account(): BelongsTo
     {
-        return $this->belongsTo(AgentSimService::class, 'agent_sim_service_id');
+        return $this->belongsTo(AgentSimService::class, 'agent_sim_service_id')->withoutGlobalScope(AgentSimService::IN_USE);   // a removed SIM's history too
     }
 
     /** The SIM's number in local form: +8801711000001 → 01711000001. */

@@ -43,7 +43,7 @@ class BalanceCheck extends Model
 
     public function account(): BelongsTo
     {
-        return $this->belongsTo(AgentSimService::class, 'agent_sim_service_id');
+        return $this->belongsTo(AgentSimService::class, 'agent_sim_service_id')->withoutGlobalScope(AgentSimService::IN_USE);   // a removed SIM's history too
     }
 
     public function sms(): BelongsTo

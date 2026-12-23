@@ -239,6 +239,20 @@ class AgentDetail extends Component
     {
         $this->authorizeManage();
         $sim = $this->agent->sims()->findOrFail($simId);
+
+        // Its wallets have history: never delete them (the SIM row would take them along).
+        // We no longer have the SIM: its wallets are removed, the SIM is turned off; both keep their history.
+        $accounts = AgentSimService::withRemoved()->where('agent_sim_id', $sim->id)->get();
+        if ($accounts->contains(fn (AgentSimService $a) => $a->hasHistory())) {
+            $accounts->reject(fn (AgentSimService $a) => $a->isRemoved())->each(fn (AgentSimService $a) => $a->markRemoved(auth()->user()));
+            $sim->update(['is_active' => false]);
+            activity('agents')->causedBy(auth()->user())->event('updated')
+                ->log("SIM {$sim->slot} ({$sim->msisdn}) of phone \"{$this->agent->nickname}\" removed: its wallets keep their history, no longer our own numbers");
+            $this->dispatch('toast', ['type' => 'success', 'message' => "SIM {$sim->slot} removed. Its wallets keep their history (Add back any time)."]);
+
+            return;
+        }
+
         $sim->delete();
 
         activity('agents')->causedBy(auth()->user())->event('deleted')
@@ -298,6 +312,13 @@ class AgentDetail extends Component
     {
         $this->authorizeManage();
         $sim = $this->agent->sims()->findOrFail($this->servicesSimId);
+
+        if (! $this->assignmentId && ctype_digit($this->assignServiceId)
+            && AgentSimService::withRemoved()->where('agent_sim_id', $sim->id)->where('service_id', (int) $this->assignServiceId)->whereNotNull('removed_at')->exists()) {
+            $this->addError('assignServiceId', 'This wallet was removed from this SIM. Use "Add back" below: its history stays with it.');
+
+            return;
+        }
 
         $this->validate([
             'assignServiceId' => ['required', 'integer', Rule::exists('services', 'id'),
@@ -378,24 +399,57 @@ class AgentDetail extends Component
         $this->dispatch('toast', ['type' => 'success', 'message' => 'Wallet saved']);
     }
 
+    /**
+     * A wallet we no longer have on this SIM. With history (transactions, balance checks …) it is
+     * only marked removed: the history stays, it is no longer our own number, its PIN is dropped.
+     * Without any (added by mistake) it is deleted.
+     */
     public function removeAssignment(int $assignmentId): void
     {
         $this->authorizeManage();
         $assignment = $this->assignment($assignmentId);
-        $assignment->delete();
+        $kept = $assignment->hasHistory();
+        $kept ? $assignment->markRemoved(auth()->user()) : $assignment->delete();
 
-        activity('agents')->causedBy(auth()->user())->event('deleted')
-            ->log("Service \"{$assignment->service?->name}\" removed from SIM {$assignment->sim?->slot} of phone \"{$this->agent->nickname}\"");
+        activity('agents')->causedBy(auth()->user())->event($kept ? 'updated' : 'deleted')
+            ->log("Service \"{$assignment->service?->name}\" removed from SIM {$assignment->sim?->slot} of phone \"{$this->agent->nickname}\"" . ($kept ? ' (history kept, no longer our own number)' : ''));
 
         if ($this->assignmentId === $assignmentId) {
             $this->resetAssignForm();
         }
-        $this->dispatch('toast', ['type' => 'success', 'message' => 'Wallet removed']);
+        $this->dispatch('toast', ['type' => 'success', 'message' => $kept ? 'Wallet removed. Its history is kept (Add back any time).' : 'Wallet removed']);
     }
 
-    protected function assignment(int $id): AgentSimService
+    /** The SIM is ours again: the removed wallet comes back (off), then staff set the PIN and turn it on. */
+    public function addBackAssignment(int $assignmentId): void
     {
-        return AgentSimService::whereKey($id)
+        $this->authorizeManage();
+        $assignment = $this->assignment($assignmentId, withRemoved: true);
+        if (! $assignment->isRemoved()) {
+            return;
+        }
+        if (AgentSimService::where('service_id', $assignment->service_id)->where('agent_sim_id', '!=', $assignment->agent_sim_id)
+            ->get()->contains(fn ($a) => AgentSimService::numberTail($a->account_number ?: $a->sim?->msisdn) === AgentSimService::numberTail($assignment->account_number ?: $assignment->sim?->msisdn))) {
+            $this->dispatch('toast', ['type' => 'warning', 'message' => 'Another SIM has this wallet number now. Remove that one first.']);
+
+            return;
+        }
+        $assignment->addBack();
+        if ($assignment->sim && ! $assignment->sim->is_active) {
+            $assignment->sim->update(['is_active' => true]);
+        }
+        activity('agents')->causedBy(auth()->user())->event('updated')
+            ->log("Service \"{$assignment->service?->name}\" added back on SIM {$assignment->sim?->slot} of phone \"{$this->agent->nickname}\"");
+
+        $this->servicesSimId = $assignment->agent_sim_id;
+        $this->servicesModal = true;
+        $this->editAssignment($assignment->id);
+        $this->dispatch('toast', ['type' => 'success', 'message' => 'Added back. Set the PIN and turn it on.']);
+    }
+
+    protected function assignment(int $id, bool $withRemoved = false): AgentSimService
+    {
+        return ($withRemoved ? AgentSimService::withRemoved() : AgentSimService::query())->whereKey($id)
             ->whereIn('agent_sim_id', $this->agent->sims()->select('id'))
             ->firstOrFail();
     }
@@ -403,6 +457,8 @@ class AgentDetail extends Component
     public function render(): mixed
     {
         $this->agent->refresh()->load(['device', 'user:id,name,email', 'decidedBy:id,name', 'sims.serviceAssignments.service']);
+        $removed = AgentSimService::withRemoved()->with('service:id,name')->whereNotNull('removed_at')
+            ->whereIn('agent_sim_id', $this->agent->sims->pluck('id'))->latest('removed_at')->get()->groupBy('agent_sim_id');
 
         $smsSim = $this->smsSimId ? $this->agent->sims->firstWhere('id', $this->smsSimId) : null;
         $servicesSim = $this->servicesSimId ? $this->agent->sims->firstWhere('id', $this->servicesSimId) : null;
@@ -419,6 +475,7 @@ class AgentDetail extends Component
             'live' => app(\App\Services\Agents\PhoneConnections::class)->isConnected($this->agent->id),
             'sims' => $this->agent->sims,
             'servicesSim' => $servicesSim,
+            'removedWallets' => $removed,
             'smsSim' => $smsSim,
             'allServices' => Service::orderBy('sort_order')->orderBy('name')->get(['id', 'name', 'code', 'is_active', 'pin_required', 'pin_length']),
             'operators' => self::OPERATORS,

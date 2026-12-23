@@ -25,7 +25,50 @@ class AgentSimService extends Pivot
     protected $fillable = [
         'agent_sim_id', 'service_id', 'pin', 'pin_set_at', 'account_number', 'account_kind',
         'daily_limit', 'limits', 'balance', 'balance_updated_at', 'balance_source', 'settings', 'is_active',
+        'removed_at', 'removed_by',
     ];
+
+    /**
+     * A removed account (a SIM we no longer have) is not ours any more: hidden from every list,
+     * the router, balances and the own-number check. Its history still reaches it through
+     * Transaction / BalanceCheck / SharedProof ->account (no scope there). withRemoved() sees it.
+     */
+    public const IN_USE = 'in_use';
+
+    protected static function booted(): void
+    {
+        static::addGlobalScope(self::IN_USE, fn ($q) => $q->whereNull('agent_sim_service.removed_at'));
+    }
+
+    public static function withRemoved(): \Illuminate\Database\Eloquent\Builder
+    {
+        return static::withoutGlobalScope(self::IN_USE);
+    }
+
+    public function isRemoved(): bool
+    {
+        return $this->removed_at !== null;
+    }
+
+    /** Transactions, balance checks or shared receipts point at it: deleting would lose them. */
+    public function hasHistory(): bool
+    {
+        return Transaction::where('agent_sim_service_id', $this->id)->orWhere('preferred_account_id', $this->id)->exists()
+            || BalanceCheck::where('agent_sim_service_id', $this->id)->exists()
+            || SharedProof::where('agent_sim_service_id', $this->id)->exists();
+    }
+
+    /** We no longer have this SIM: keep its history, drop its PIN, stop treating it as ours. */
+    public function markRemoved(?User $by): void
+    {
+        $this->forceFill(['removed_at' => now(), 'removed_by' => $by?->id, 'is_active' => false, 'pin' => null, 'pin_set_at' => null])->save();
+    }
+
+    /** It is ours again: back in the lists, off until staff set the PIN and turn it on. */
+    public function addBack(): void
+    {
+        $this->forceFill(['removed_at' => null, 'removed_by' => null, 'is_active' => false])->save();
+    }
 
     protected $hidden = ['pin'];
 
@@ -40,6 +83,7 @@ class AgentSimService extends Pivot
             'settings' => 'array',
             'limits' => 'array',
             'is_active' => 'boolean',
+            'removed_at' => 'datetime',
         ];
     }
 
