@@ -1127,6 +1127,10 @@ class Pos extends Component
             'shop' => ($shop = Shops::current()),
             'cashInDrawer' => $shop && auth()->user()->can('cash.view') ? $shop->cashBalance() : null,
             'allShops' => ! $shop && Shops::count() > 1,
+            // What this shop can still send (FundBook): yellow when low, red when empty.
+            'fund' => ($fundShop = $shop ?? (Shops::count() <= 1 ? \App\Models\Shop::find(Shops::forNew()) : null))
+                ? ['shop' => $fundShop, 'available' => app(\App\Services\Shops\FundBook::class)->available($fundShop), 'low' => (float) config('shops.fund_low', 5000)]
+                : null,
             'tiles' => ServiceAction::tiles('pos'),
             'add' => $this->addData(),
             'cashOuts' => $this->tabQuery('cashout')->with(['product', 'wallet', 'smsRule', 'phone:id,nickname'])->latest('id')->limit(30)->get(),

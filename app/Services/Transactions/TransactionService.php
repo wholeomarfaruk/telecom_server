@@ -3,6 +3,7 @@
 namespace App\Services\Transactions;
 
 use App\Services\Shops\Shops;
+use App\Services\Shops\FundBook;
 use App\Models\AgentDevice;
 use App\Models\AgentMessage;
 use App\Models\AgentSim;
@@ -122,7 +123,11 @@ class TransactionService
         $fields['preferred_account_id'] = ! empty($data['preferred_account_id'])
             ? $this->simFor((int) $data['preferred_account_id'], $action->service_id, $fields['customer_number'])->id : null;
 
-        return DB::transaction(function () use ($tx, $fields, $by) {
+        // Sent (pending) already holds the shop's fund: a bigger amount needs more of it.
+        $need = $tx->status === Transaction::PENDING && ! $tx->isOwnTransfer()
+            ? FundBook::need($tx, $tx->fee !== null ? (float) $tx->fee : ($action->expectedFee((float) $fields['amount']) ?? 0.0), (float) $fields['amount']) : 0;
+
+        return $this->fund()->guard($tx, $need, fn () => DB::transaction(function () use ($tx, $fields, $by) {
             $fresh = Transaction::whereKey($tx->id)->lockForUpdate()->firstOrFail();
             if (! static::editable($fresh)) {
                 throw new TransactionException('A phone already has it — it can no longer be changed.');
@@ -146,7 +151,7 @@ class TransactionService
                 ['changes' => $changes]);
 
             return $fresh->refresh();
-        });
+        }));
     }
 
     protected const EDIT_NAMES = [
@@ -309,7 +314,8 @@ class TransactionService
             [$profileId, $profile] = [0, null];
         }
 
-        $tx = $this->transition($tx, [Transaction::REQUESTED], Transaction::PENDING, $by,
+        // The shop's fund pays for it (own transfer: nobody's fund).
+        $tx = $this->fund()->guard($tx, $own ? 0 : FundBook::need($tx, $fee !== null ? round($fee, 2) : null), fn () => $this->transition($tx, [Transaction::REQUESTED], Transaction::PENDING, $by,
             $own ? 'Sent · own transfer to our SIM ' . static::accountLabel($own->loadMissing('sim.agentDevice')) . ' — not a sale'
                 : 'Sent (' . $payment . ') · customer ' . ($payment === Transaction::PAY_DUE ? 'owes' : 'paid') . ' ৳' . number_format($charged, 2), [
             'charged' => $charged,
@@ -321,7 +327,7 @@ class TransactionService
             'send_reference' => $reference,
         ] + $this->customerChange($tx, $profileId, $profile) + [
             'status_reason' => null,
-        ]);
+        ]));
 
         return $this->dispatch($tx);
     }
@@ -1046,7 +1052,7 @@ class TransactionService
         $fee = $feeByHand ? round($fee, 2) : $tx->action?->expectedFee((float) $tx->amount);
         $trxId = $trxId !== null && trim($trxId) !== '' ? mb_substr(strtoupper(trim($trxId)), 0, 40) : null;
 
-        return DB::transaction(function () use ($tx, $by, $payment, $charged, $account, $fee, $trxId, $feeByHand, $profile, $profileId) {
+        return $this->fund()->guard($tx, $own ? 0 : FundBook::need($tx, (float) ($fee ?? 0)), fn () => DB::transaction(function () use ($tx, $by, $payment, $charged, $account, $fee, $trxId, $feeByHand, $profile, $profileId) {
             $fresh = Transaction::whereKey($tx->id)->lockForUpdate()->firstOrFail();
             if (! static::editable($fresh)) {
                 throw new TransactionException('A phone already has it — wait for its result, or resolve it.');
@@ -1080,7 +1086,7 @@ class TransactionService
             $this->event($fresh, $old, Transaction::SUCCESSFUL, $by, 'Done by hand on the wallet app ' . ($charged === null ? '· own transfer — not a sale' : '(' . $payment . ') · customer paid ৳' . number_format($charged, 2)));
 
             return $fresh;
-        });
+        }));
     }
 
     /**
@@ -1192,10 +1198,11 @@ class TransactionService
         }
 
         // The last answer is cleared on the row, but stays on the timeline.
-        $tx = $this->transition($tx, [Transaction::REVIEW, Transaction::FAILED], Transaction::PENDING, $by, 'Sent again', [
+        // Failed gave the fund back, so it is taken again; from Check it is still held.
+        $tx = $this->fund()->guard($tx, $tx->isOwnTransfer() ? 0 : FundBook::need($tx), fn () => $this->transition($tx, [Transaction::REVIEW, Transaction::FAILED], Transaction::PENDING, $by, 'Sent again', [
             'job_msg_id' => null, 'agent_sim_service_id' => null, 'agent_device_id' => null, 'slot' => null,
             'response' => null, 'status_reason' => null, 'completed_at' => null, 'processing_at' => null,
-        ], array_filter(['previous_response' => $tx->response, 'previous_reason' => $tx->status_reason]));
+        ], array_filter(['previous_response' => $tx->response, 'previous_reason' => $tx->status_reason])));
 
         return $this->dispatch($tx);
     }
@@ -1313,6 +1320,11 @@ class TransactionService
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────
+
+    protected function fund(): FundBook
+    {
+        return app(FundBook::class);
+    }
 
     protected function transition(Transaction $tx, array $from, string $to, ?User $by, string $note, array $changes = [], array $data = []): Transaction
     {

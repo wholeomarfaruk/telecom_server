@@ -2,10 +2,14 @@
 
 namespace App\Livewire\Admin\Shops;
 
+use App\Models\FundEntry;
 use App\Models\Shop;
 use App\Models\User;
+use App\Services\Shops\FundBook;
 use App\Services\Shops\Shops;
 use App\Services\Shops\ShopStats;
+use App\Services\Transactions\ActionPin;
+use App\Services\Transactions\TransactionException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Component;
@@ -25,6 +29,19 @@ class ShopList extends Component
     public string $phone = '';
     public bool $isActive = true;
     public bool $isDefault = false;
+    public bool $ownShop = false;
+
+    /** Fund: add | take_back | move, for one shop. */
+    public bool $fundModal = false;
+    public ?int $fundShopId = null;
+    public string $fundAction = 'add';
+    public string $fundAmount = '';
+    public string $fundTo = '';
+    public string $fundNote = '';
+    public string $fundPin = '';
+
+    public bool $ledgerModal = false;
+    public ?int $ledgerShopId = null;
 
     public bool $staffModal = false;
     public ?int $staffShopId = null;
@@ -54,6 +71,7 @@ class ShopList extends Component
         $this->phone = $shop->phone ?? '';
         $this->isActive = $shop->is_active ?? true;
         $this->isDefault = $shop->is_default ?? false;
+        $this->ownShop = FundBook::isOwnShop($shop);
         $this->formModal = true;
     }
 
@@ -81,7 +99,13 @@ class ShopList extends Component
                 'address' => trim($this->address) ?: null,
                 'phone' => trim($this->phone) ?: null,
                 'is_active' => $this->isActive,
+                // The admin's own shop: no fund, sends from what the other shops don't have. Only one.
+                'settings' => array_merge($shop->settings ?? [], ['own_shop' => $this->ownShop]),
             ])->save();
+            if ($this->ownShop) {
+                Shop::whereKeyNot($shop->id)->get()->filter(fn ($o) => FundBook::isOwnShop($o))
+                    ->each(fn ($o) => $o->update(['settings' => array_merge($o->settings ?? [], ['own_shop' => false])]));
+            }
             if ($this->isDefault && ! $shop->is_default) {
                 Shop::whereKeyNot($shop->id)->update(['is_default' => false]);
                 $shop->update(['is_default' => true]);
@@ -118,6 +142,64 @@ class ShopList extends Component
         $this->dispatch('toast', ['type' => 'success', 'message' => "Staff of {$shop->name} saved"]);
     }
 
+    // ── Fund ────────────────────────────────────────────────────────────
+
+    public function openFund(int $id, string $action = 'add'): void
+    {
+        $this->manage();
+        $this->resetValidation();
+        $this->fundShopId = Shop::findOrFail($id)->id;
+        $this->fundAction = in_array($action, ['add', 'take_back', 'move'], true) ? $action : 'add';
+        $this->reset(['fundAmount', 'fundTo', 'fundNote', 'fundPin']);
+        $this->fundModal = true;
+    }
+
+    public function saveFund(FundBook $book): void
+    {
+        $this->manage();
+        $this->resetValidation();
+        $shop = Shop::findOrFail($this->fundShopId);
+        $amount = (float) str_replace([',', '৳', ' '], '', $this->fundAmount);
+        try {
+            match ($this->fundAction) {
+                'take_back' => $book->takeBack($shop, $amount, $this->fundNote, auth()->user(), $this->fundPin),
+                'move' => $book->move($shop, Shop::find((int) $this->fundTo) ?? throw new TransactionException('Choose the other shop.'),
+                    $amount, $this->fundNote, auth()->user(), $this->fundPin),
+                default => $book->add($shop, $amount, $this->fundNote, auth()->user(), $this->fundPin),
+            };
+        } catch (TransactionException $e) {
+            $this->addError('fundPin', $e->getMessage());
+
+            return;
+        }
+        activity()->performedOn($shop)->causedBy(auth()->user())
+            ->log('Fund ' . str_replace('_', ' ', $this->fundAction) . " ৳{$amount} · {$shop->name}");
+        $this->fundModal = false;
+        $this->reset(['fundAmount', 'fundTo', 'fundNote', 'fundPin']);
+        $this->dispatch('toast', ['type' => 'success', 'message' => match ($this->fundAction) {
+            'take_back' => 'Fund taken back', 'move' => 'Fund moved', default => 'Fund added',
+        } . " · {$shop->name}"]);
+    }
+
+    public function openLedger(int $id): void
+    {
+        $this->ledgerShopId = Shop::findOrFail($id)->id;
+        $this->ledgerModal = true;
+    }
+
+    /** @return array<int, array{fund: float, available: float, own: bool}> */
+    protected function fundView(): array
+    {
+        $book = app(FundBook::class);
+        $balances = $book->balances();
+
+        return Shop::all()->mapWithKeys(fn (Shop $s) => [$s->id => [
+            'fund' => $balances[$s->id] ?? 0.0,
+            'available' => FundBook::isOwnShop($s) ? $book->available($s) : ($balances[$s->id] ?? 0.0),
+            'own' => FundBook::isOwnShop($s),
+        ]])->all();
+    }
+
     public function render(): mixed
     {
         $search = trim($this->staffSearch);
@@ -132,6 +214,13 @@ class ShopList extends Component
                     ->with('roles:id,name')->orderBy('name')->limit(100)->get(['id', 'name', 'email', 'phone'])
                 : collect(),
             'staffShop' => $this->staffModal ? Shop::find($this->staffShopId) : null,
+            'fund' => $this->fundView(),
+            'fundShop' => $this->fundModal ? Shop::find($this->fundShopId) : null,
+            'ledgerShop' => $this->ledgerModal ? Shop::find($this->ledgerShopId) : null,
+            'ledger' => $this->ledgerModal
+                ? FundEntry::where('shop_id', $this->ledgerShopId)->with(['user:id,name', 'transaction:id,reference'])->latest('id')->limit(200)->get()
+                : collect(),
+            'hasPin' => app(ActionPin::class)->isSet(auth()->user()),
         ])->layout('layouts.admin.admin');
     }
 }

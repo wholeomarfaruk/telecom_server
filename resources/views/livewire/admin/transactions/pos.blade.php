@@ -47,6 +47,19 @@
             @endforeach
         </div>
         <div class="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+            {{-- The shop's fund: what it can still send --}}
+            @if ($fund)
+                @php $fundTone = $fund['available'] <= 0 ? 'border-red-300 bg-red-50 text-red-700' : ($fund['available'] < $fund['low'] ? 'border-amber-300 bg-amber-50 text-amber-700' : 'border-gray-200 bg-white text-gray-600'); @endphp
+                @php
+                    $fundTitle = $fund['shop']->name . ' · ' . ($fund['available'] <= 0 ? 'no fund — nobody can send until fund is added' : 'fund this shop can still send');
+                    $fundInner = '<i class="bx bx-coin-stack text-base"></i> Fund <span class="font-semibold">' . e($tk($fund['available'])) . '</span>';
+                @endphp
+                @can('shop.manage')
+                    <a href="{{ route('admin.shops.index') }}" wire:navigate title="{{ $fundTitle }}" class="h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border text-xs font-medium {{ $fundTone }}">{!! $fundInner !!}</a>
+                @else
+                    <span title="{{ $fundTitle }}" class="h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border text-xs font-medium {{ $fundTone }}">{!! $fundInner !!}</span>
+                @endcan
+            @endif
             {{-- The shop's cash drawer --}}
             @if ($allShops)
                 <span class="h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border border-amber-200 bg-amber-50 text-xs font-medium text-amber-700" title="Pick a shop at the top to add requests or settle">

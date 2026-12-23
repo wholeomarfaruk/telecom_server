@@ -65,12 +65,13 @@ class Transaction extends Model
         });
 
         static::saved(function (Transaction $tx) {
-            if (! $tx->wasRecentlyCreated && ! $tx->wasChanged(['profile_id', 'payment_status', 'status', 'charged', 'amount', 'shop_id'])) {
+            if (! $tx->wasRecentlyCreated && ! $tx->wasChanged(['profile_id', 'payment_status', 'status', 'charged', 'amount', 'fee', 'shop_id'])) {
                 return;
             }
             $book = app(\App\Services\Customers\CustomerBook::class);
             $book->sync($tx);
             app(\App\Services\Shops\CashBook::class)->syncTransaction($tx);   // the shop's cash drawer follows too
+            app(\App\Services\Shops\FundBook::class)->syncTransaction($tx);   // and the shop's fund
             if ($tx->profile_id && in_array($tx->status, [self::SUCCESSFUL, self::SETTLED], true)
                 && ($tx->wasChanged(['status', 'profile_id']) || $tx->wasRecentlyCreated)) {
                 $book->learn($tx);

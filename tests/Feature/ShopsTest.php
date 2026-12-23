@@ -387,4 +387,134 @@ class ShopsTest extends TestCase
         Livewire::actingAs($this->staff)->test(Pos::class)
             ->assertViewHas('stats', fn ($s) => $s['sold'] === 500.0);
     }
+
+    // ── Fund ────────────────────────────────────────────────────────────
+
+    protected function fund(Shop $shop): float
+    {
+        return app(\App\Services\Shops\FundBook::class)->balance($shop);
+    }
+
+    protected function expectNoFund(callable $do, string $why): void
+    {
+        try {
+            $do();
+            $this->fail($why);
+        } catch (TransactionException $e) {
+            $this->assertStringContainsString('Insufficient fund', $e->getMessage(), $why);
+        }
+    }
+
+    public function test_a_shop_sends_only_from_its_fund_and_gets_it_back_when_it_fails(): void
+    {
+        config(['shops.fund_check' => true]);
+        $book = app(\App\Services\Shops\FundBook::class);
+
+        // Fund 0: the request comes in, but nobody can send it (owner too).
+        $tx = $this->request($this->staff, 500);
+        $this->expectNoFund(fn () => $this->service()->send($tx, $this->staff, '1234', 'paid'), 'staff: no fund');
+        $this->actingAs($this->owner);
+        $this->expectNoFund(fn () => $this->service()->send($tx, $this->owner, '1234', 'paid'), 'owner: no fund either');
+        $this->expectNoFund(fn () => $this->service()->markDoneByHand($tx, $this->owner, '1234', 'paid'), 'done by hand: no fund either');
+        $this->assertSame(Transaction::REQUESTED, $tx->fresh()->status);
+
+        $book->add($this->banani, 1000, 'Opening fund', $this->owner, '1234');
+        $this->assertSame(1000.0, $this->fund($this->banani));
+
+        $tx = $this->service()->send($tx, $this->staff, '1234', 'paid');
+        $this->assertSame(500.0, $this->fund($this->banani), 'sent: fund down, cash up');
+        $this->assertSame(500.0, $this->drawer($this->banani));
+        $this->expectNoFund(fn () => $this->service()->send($this->request($this->staff, 600), $this->staff, '1234', 'due'), '৳600 > ৳500 left');
+
+        // Failed: back. Sent again: taken again, once.
+        $this->service()->applyResult($this->phone, ['transaction' => $tx->reference, 'status' => 'failed', 'response' => 'Network error']);
+        $this->assertSame(1000.0, $this->fund($this->banani));
+        $tx = $this->service()->retry($tx->fresh(), $this->staff, '1234');
+        $this->assertSame(500.0, $this->fund($this->banani));
+        $this->service()->applyResult($this->phone, ['transaction' => $tx->reference, 'status' => 'successful', 'response' => 'Cash In Tk 500 successful']);
+        $this->assertSame(500.0, $this->fund($this->banani), 'never taken twice');
+
+        // Another shop's fund is not touched.
+        $this->assertSame(0.0, $this->fund($this->main));
+    }
+
+    public function test_a_due_takes_the_fund_now_and_a_cash_out_gives_it_back(): void
+    {
+        config(['shops.fund_check' => true]);
+        app(\App\Services\Shops\FundBook::class)->add($this->banani, 300, null, $this->owner, '1234');
+
+        $this->service()->send($this->request($this->staff, 300), $this->staff, '1234', 'due', 300.0);
+        $this->assertSame(0.0, $this->fund($this->banani), 'due: fund down now');
+        $this->assertSame(0.0, $this->drawer($this->banani), 'cash comes when the customer pays');
+
+        auth()->logout();
+        app(IncomingSms::class)->record($this->phone, ['slot' => 1, 'from' => 'bKash', 'received_at' => now()->timestamp,
+            'body' => 'Cash Out Tk 1,000.00 from 01911000222 successful. Balance Tk 51,004.10. TrxID CO' . Str::random(6) . ' at …']);
+        $out = Transaction::cashOuts()->latest('id')->sole();
+        $this->assertSame(0.0, $this->fund($this->banani), 'not settled yet: no shop');
+
+        $this->actingAs($this->staff);
+        $this->service()->settle($out, $this->staff, '1234', null, 985);
+        $this->assertSame(1000.0, $this->fund($this->banani), 'cash out: fund up, cash down');
+        $this->assertSame(-985.0, $this->drawer($this->banani));
+    }
+
+    public function test_an_own_transfer_takes_no_shops_fund(): void
+    {
+        config(['shops.fund_check' => true]);
+        $sim2 = AgentSim::create(['agent_device_id' => $this->phone->id, 'slot' => 2, 'msisdn' => '+8801811222333', 'reported_msisdn' => '+8801811222333',
+            'present_in_device' => true, 'reported_at' => now(), 'match_status' => AgentSim::MATCHED, 'is_active' => true]);
+        AgentSimService::create(['agent_sim_id' => $sim2->id, 'service_id' => $this->bkash->service_id, 'pin' => '12345', 'is_active' => true, 'balance' => 100]);
+
+        $tx = $this->service()->send($this->request($this->staff, 500), $this->staff, '1234', 'paid');
+        $this->assertSame(Transaction::PAY_TRANSFER, $tx->payment_status);
+        $this->assertSame(0.0, $this->fund($this->banani));
+        $this->assertSame(0, \App\Models\FundEntry::count());
+    }
+
+    public function test_the_admins_own_shop_sends_only_what_the_other_shops_do_not_have(): void
+    {
+        config(['shops.fund_check' => true]);
+        $book = app(\App\Services\Shops\FundBook::class);
+        $this->actingAs($this->owner);
+
+        // Main = the admin's own shop (set on the Shops page).
+        Livewire::test(ShopList::class)->call('openForm', $this->main->id)->set('ownShop', true)->call('save')->assertHasNoErrors();
+        $this->main->refresh();
+        $this->assertTrue(\App\Services\Shops\FundBook::isOwnShop($this->main));
+
+        // Wallets ৳50,000; Banani's fund ৳49,800 → Main can send ৳200.
+        $book->add($this->banani, 49800, null, $this->owner, '1234');
+        $this->assertSame(200.0, $book->available($this->main));
+        Shops::choose($this->main->id);
+        $this->expectNoFund(fn () => $this->service()->send($this->request($this->owner, 500), $this->owner, '1234', 'paid'), 'would eat Banani\'s fund');
+        $this->service()->send($this->request($this->owner, 150), $this->owner, '1234', 'paid');
+        $this->assertSame(50.0, $book->available($this->main), 'the ৳150 on the way counts before the balance shows it');
+        $this->assertSame(49800.0, $this->fund($this->banani), 'Banani untouched');
+
+        // No fund is added to the own shop.
+        try {
+            $book->add($this->main, 100, null, $this->owner, '1234');
+            $this->fail('own shop gets no fund');
+        } catch (TransactionException $e) {
+            $this->assertStringContainsString("admin's own shop", $e->getMessage());
+        }
+    }
+
+    public function test_admin_adds_takes_back_and_moves_fund_never_below_zero(): void
+    {
+        $this->actingAs($this->owner);
+        Livewire::test(ShopList::class)
+            ->call('openFund', $this->banani->id, 'add')->set('fundAmount', '5,000')->set('fundPin', '1234')->call('saveFund')->assertHasNoErrors()
+            ->call('openFund', $this->banani->id, 'take_back')->set('fundAmount', '6000')->set('fundPin', '1234')->call('saveFund')->assertHasErrors('fundPin')
+            ->call('openFund', $this->banani->id, 'take_back')->set('fundAmount', '1000')->set('fundPin', '1234')->call('saveFund')->assertHasNoErrors()
+            ->call('openFund', $this->banani->id, 'move')->set('fundTo', (string) $this->main->id)->set('fundAmount', '1500')->set('fundPin', '1234')->call('saveFund')->assertHasNoErrors()
+            ->call('openFund', $this->banani->id, 'add')->set('fundAmount', '100')->set('fundPin', '9999')->call('saveFund')->assertHasErrors('fundPin')
+            ->call('openLedger', $this->banani->id)->assertSee('Fund history')->assertSee('To Main shop');
+        $this->assertSame(2500.0, $this->fund($this->banani));
+        $this->assertSame(1500.0, $this->fund($this->main));
+
+        // Staff see their shop's fund on the POS.
+        Livewire::actingAs($this->staff)->test(Pos::class)->assertSee('Fund')->assertSee('৳2,500.00');
+    }
 }
