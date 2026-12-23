@@ -31,7 +31,7 @@ class ShopList extends Component
     public bool $isDefault = false;
     public bool $ownShop = false;
 
-    /** Fund: add | take_back | move, for one shop. */
+    /** Fund: add | take_back | move; cash: give_cash | take_cash (the drawer), for one shop. */
     public bool $fundModal = false;
     public ?int $fundShopId = null;
     public string $fundAction = 'add';
@@ -149,7 +149,7 @@ class ShopList extends Component
         $this->manage();
         $this->resetValidation();
         $this->fundShopId = Shop::findOrFail($id)->id;
-        $this->fundAction = in_array($action, ['add', 'take_back', 'move'], true) ? $action : 'add';
+        $this->fundAction = in_array($action, ['add', 'take_back', 'move', 'give_cash', 'take_cash'], true) ? $action : 'add';
         $this->reset(['fundAmount', 'fundTo', 'fundNote', 'fundPin']);
         $this->fundModal = true;
     }
@@ -163,6 +163,9 @@ class ShopList extends Component
         try {
             match ($this->fundAction) {
                 'take_back' => $book->takeBack($shop, $amount, $this->fundNote, auth()->user(), $this->fundPin),
+                // Cash the owner gives to / takes from the shop's drawer (Cash page: Owner put in / took).
+                'give_cash' => app(\App\Services\Shops\CashBook::class)->add($shop, 'owner_in', $amount, $this->fundNote, auth()->user(), $this->fundPin),
+                'take_cash' => app(\App\Services\Shops\CashBook::class)->add($shop, 'owner_out', $amount, $this->fundNote, auth()->user(), $this->fundPin),
                 'move' => $book->move($shop, Shop::find((int) $this->fundTo) ?? throw new TransactionException('Choose the other shop.'),
                     $amount, $this->fundNote, auth()->user(), $this->fundPin),
                 default => $book->add($shop, $amount, $this->fundNote, auth()->user(), $this->fundPin),
@@ -173,12 +176,20 @@ class ShopList extends Component
             return;
         }
         activity()->performedOn($shop)->causedBy(auth()->user())
-            ->log('Fund ' . str_replace('_', ' ', $this->fundAction) . " ৳{$amount} · {$shop->name}");
+            ->log((str_contains($this->fundAction, 'cash') ? 'Cash ' : 'Fund ') . str_replace('_', ' ', $this->fundAction) . " ৳{$amount} · {$shop->name}");
         $this->fundModal = false;
         $this->reset(['fundAmount', 'fundTo', 'fundNote', 'fundPin']);
         $this->dispatch('toast', ['type' => 'success', 'message' => match ($this->fundAction) {
-            'take_back' => 'Fund taken back', 'move' => 'Fund moved', default => 'Fund added',
+            'take_back' => 'Fund taken back', 'move' => 'Fund moved', 'give_cash' => 'Cash given', 'take_cash' => 'Cash taken', default => 'Fund added',
         } . " · {$shop->name}"]);
+    }
+
+    /** The shop's cash page (its drawer and history): that shop chosen at the top. */
+    public function openCash(int $id): mixed
+    {
+        Shops::choose(Shop::findOrFail($id)->id);
+
+        return $this->redirectRoute('admin.cash.index', navigate: true);
     }
 
     public function openLedger(int $id): void

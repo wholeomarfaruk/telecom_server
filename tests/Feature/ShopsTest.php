@@ -514,6 +514,16 @@ class ShopsTest extends TestCase
         $this->assertSame(2500.0, $this->fund($this->banani));
         $this->assertSame(1500.0, $this->fund($this->main));
 
+        // Cash to the shop's drawer from the same page (Owner put in / took).
+        Livewire::test(ShopList::class)
+            ->call('openFund', $this->banani->id, 'give_cash')->assertSee('Cash in drawer now')->set('fundAmount', '3000')->set('fundNote', 'For Rahim')->set('fundPin', '1234')->call('saveFund')->assertHasNoErrors()
+            ->call('openFund', $this->banani->id, 'take_cash')->set('fundAmount', '500')->set('fundPin', '1234')->call('saveFund')->assertHasNoErrors()
+            ->call('openCash', $this->banani->id)->assertRedirect(route('admin.cash.index'));
+        $this->assertSame(2500.0, $this->drawer($this->banani));
+        $this->assertSame(['owner_in', 'owner_out'], CashEntry::where('shop_id', $this->banani->id)->orderBy('id')->pluck('type')->all());
+        $this->assertSame(2500.0, $this->fund($this->banani), 'cash is not fund');
+        $this->assertSame($this->banani->id, Shops::id());
+
         // Staff see their shop's fund on the POS.
         Livewire::actingAs($this->staff)->test(Pos::class)->assertSee('Fund')->assertSee('৳2,500.00');
     }

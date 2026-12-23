@@ -64,8 +64,17 @@
                     <div><dt class="text-xs text-gray-400">Cash out</dt><dd class="font-semibold text-gray-800">{{ $tk($t['cashOut'] ?? 0) }}</dd></div>
                     <div><dt class="text-xs text-gray-400">Profit</dt><dd class="font-semibold {{ ($t['profit'] ?? 0) < 0 ? 'text-red-500' : 'text-emerald-600' }}">{{ $tk($t['profit'] ?? 0) }}</dd></div>
                     <div><dt class="text-xs text-gray-400">Dues (all)</dt><dd class="font-semibold text-amber-600">{{ $tk($t['due'] ?? 0) }}</dd></div>
-                    <div class="col-span-2"><dt class="text-xs text-gray-400">Cash in drawer</dt><dd class="font-semibold text-gray-900">{{ $tk($t['cash'] ?? 0) }}</dd></div>
+                    <div class="col-span-2">
+                        <dt class="text-xs text-gray-400">Cash in drawer <button type="button" wire:click="openCash({{ $s->id }})" class="ml-1 font-medium text-gray-500 hover:text-gray-800 hover:underline">History</button></dt>
+                        <dd class="font-semibold text-gray-900">{{ $tk($t['cash'] ?? 0) }}</dd>
+                    </div>
                 </dl>
+                @can('shop.manage')
+                    <div class="mt-2 flex flex-wrap gap-1.5">
+                        <button type="button" wire:click="openFund({{ $s->id }}, 'give_cash')" class="h-7 px-2.5 rounded-md text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100"><i class="bx bx-plus"></i> Give cash</button>
+                        <button type="button" wire:click="openFund({{ $s->id }}, 'take_cash')" class="h-7 px-2.5 rounded-md text-xs font-medium text-gray-700 bg-white border border-gray-300 hover:bg-gray-50">Take cash</button>
+                    </div>
+                @endcan
 
                 <div class="mt-3 pt-3 border-t border-gray-100 flex items-center justify-between gap-2">
                     <p class="text-xs text-gray-500 truncate">
@@ -116,10 +125,16 @@
         <div @click.outside="open = false" class="w-full max-w-sm bg-white rounded-2xl shadow-xl">
             <div class="px-6 pt-5 pb-2">
                 <h2 class="text-base font-semibold text-gray-900">
-                    {{ ['add' => 'Add fund', 'take_back' => 'Take back fund', 'move' => 'Move fund'][$fundAction] ?? 'Fund' }} · {{ $fundShop?->name }}
+                    {{ ['add' => 'Add fund', 'take_back' => 'Take back fund', 'move' => 'Move fund', 'give_cash' => 'Give cash', 'take_cash' => 'Take cash'][$fundAction] ?? 'Fund' }} · {{ $fundShop?->name }}
                 </h2>
                 @if ($fundShop)
-                    <p class="text-xs text-gray-500">Fund now {{ $tk($fund[$fundShop->id]['fund'] ?? 0) }}</p>
+                    <p class="text-xs text-gray-500">
+                        @if (in_array($fundAction, ['give_cash', 'take_cash'], true))
+                            Cash in drawer now {{ $tk($today[$fundShop->id]['cash'] ?? 0) }} · {{ $fundAction === 'give_cash' ? 'cash you hand to the shop' : 'cash you take from the shop' }}
+                        @else
+                            Fund now {{ $tk($fund[$fundShop->id]['fund'] ?? 0) }}
+                        @endif
+                    </p>
                 @endif
             </div>
             <form wire:submit.prevent="saveFund" class="px-6 pb-5 space-y-3">
@@ -138,7 +153,7 @@
                 <div class="flex justify-end gap-2 pt-1">
                     <button type="button" @click="open = false" class="px-4 py-2 text-sm font-medium text-gray-600 bg-white border border-gray-300 rounded-lg">Cancel</button>
                     <button type="submit" wire:loading.attr="disabled" class="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700">
-                        {{ ['add' => 'Add fund', 'take_back' => 'Take back', 'move' => 'Move fund'][$fundAction] ?? 'Save' }}
+                        {{ ['add' => 'Add fund', 'take_back' => 'Take back', 'move' => 'Move fund', 'give_cash' => 'Give cash', 'take_cash' => 'Take cash'][$fundAction] ?? 'Save' }}
                     </button>
                 </div>
             </form>
