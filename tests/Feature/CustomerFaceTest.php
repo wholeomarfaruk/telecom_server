@@ -142,6 +142,9 @@ class CustomerFaceTest extends TestCase
         $this->assertNotNull($tx->face_score);
         $this->assertSame(0, CustomerFace::where('status', CustomerFace::PENDING)->count(), 'a known face asks nobody');
         $this->assertSame([], Storage::disk('local')->files('faces/tmp'), 'its photo is not kept');
+
+        // The check command (live has no tinker) shows the same chips.
+        $this->artisan('faces:check', ['name' => 'Karim'])->expectsOutputToContain('01811222333')->assertSuccessful();
     }
 
     public function test_a_new_face_waits_for_staff_once_and_staff_link_it(): void

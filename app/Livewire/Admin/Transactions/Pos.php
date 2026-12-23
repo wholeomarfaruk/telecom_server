@@ -913,11 +913,18 @@ class Pos extends Component
         $this->resetValidation();
         $this->reset(['customerSearch', 'customerAdding', 'newCustomerName', 'numHolder', 'numLabel']);
         $this->numId = $tx->id;
-        $this->actProfileId = $tx->profile_id;
+        // Filled in: the customer on it (the panel knew their face), else whose number this is,
+        // else the one customer with the name on it.
+        $named = filled($tx->customer_name) ? $this->customers()->where('display_name', trim($tx->customer_name))->limit(2)->pluck('id') : collect();
+        $this->actProfileId = $tx->profile_id
+            ?? app(\App\Services\Customers\CustomerBook::class)->match($tx->customer_number, $tx->product, $tx->service_id)?->id
+            ?? $this->customerByNumber($tx->customer_number)?->id
+            ?? ($named->count() === 1 ? $named->first() : null);
         $this->newCustomerPhone = (string) $tx->customer_number;   // "+" new customer: this number is theirs by default
-        $saved = $tx->profile_id ? CustomerAccount::where('profile_id', $tx->profile_id)->where('number', CustomerAccount::digits($tx->customer_number))->first() : null;
+        $who = $this->actProfileId ? \App\Models\Profile::find($this->actProfileId) : null;
+        $saved = $who ? CustomerAccount::where('profile_id', $who->id)->where('number', CustomerAccount::digits($tx->customer_number))->first() : null;
         $this->numRelation = $saved?->relation
-            ?? ($tx->profile && app(\App\Services\Customers\CustomerBook::class)->ownNumber($tx->profile, CustomerAccount::digits($tx->customer_number)) ? 'self' : 'other');
+            ?? ($who && app(\App\Services\Customers\CustomerBook::class)->ownNumber($who, CustomerAccount::digits($tx->customer_number)) ? 'self' : 'other');
         $this->numHolder = (string) $saved?->holder_name;
         $this->numLabel = (string) $saved?->label;
         $this->numModal = true;
