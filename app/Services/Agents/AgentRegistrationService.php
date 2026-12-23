@@ -74,6 +74,8 @@ class AgentRegistrationService
             if (array_key_exists('sims', $data)) {
                 $this->syncReportedSims($agent, (array) $data['sims']);
             }
+            // Reinstalled app / SIM moved here: its wallets come over from the old phone row.
+            $moved = app(SimTakeover::class)->forPhone($agent);
 
             if ($isNew && $paired) {
                 $this->alert("Phone joined with QR: \"{$agent->nickname}\" ({$device->label()})", $agent, 'info');
@@ -81,6 +83,9 @@ class AgentRegistrationService
                 $this->alert("New phone wants to join: \"{$agent->nickname}\" ({$device->label()})", $agent, 'warning');
             } elseif ($keyChanged) {
                 $this->alert("Phone \"{$agent->nickname}\" changed its device key — approval needed again", $agent, 'danger');
+            }
+            if ($moved) {
+                $this->alert("Phone \"{$agent->nickname}\": wallets moved over from the old phone (same SIM) — " . implode(', ', $moved), $agent, 'info');
             }
 
             return $agent;
@@ -138,6 +143,7 @@ class AgentRegistrationService
             'is_active' => (bool) ($data['is_active'] ?? true),
         ]);
         $this->recompute($sim, alert: false);
+        app(SimTakeover::class)->forSim($sim, $admin);
 
         activity('agents')->causedBy($admin)->performedOn($sim)->event($sim->wasRecentlyCreated ? 'created' : 'updated')
             ->withProperties(['slot' => $slot, 'msisdn' => $sim->msisdn, 'operator' => $sim->operator, 'match' => $sim->match_status])
@@ -171,6 +177,7 @@ class AgentRegistrationService
     public function approve(AgentDevice $agent, User $admin, ?string $note = null): void
     {
         $this->decide($agent, AgentDevice::APPROVED, $admin, $note);
+        app(SimTakeover::class)->forPhone($agent->fresh(), $admin);
     }
 
     /**
