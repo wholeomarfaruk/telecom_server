@@ -218,16 +218,18 @@
                         @error('name') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
                     </div>
                     <div>
-                        <label class="block text-xs font-medium text-gray-600 mb-1.5">{{ $tab === 'rules' ? 'Rules' : 'Steps' }} (JSON) <span class="text-red-500">*</span></label>
-                        <textarea wire:model="json" rows="12" spellcheck="false" class="{{ $input }} font-mono text-xs"></textarea>
-                        @error('json') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
-                        <p class="text-xs text-gray-400 mt-1">
-                            @if ($tab === 'rules')
-                                match (regex) — action: reply · reply_option · ask_user · abort · retry · wait
-                            @else
-                                action: dial · reply · wait — value — expect (regex) — final. Values can use @{{msisdn}}, @{{amount}}, @{{type}}, @{{PIN}}.
-                            @endif
-                        </p>
+                        @if ($tab === 'rules')
+                            <label class="block text-xs font-medium text-gray-600 mb-1.5">Rules (JSON) <span class="text-red-500">*</span></label>
+                            <textarea wire:model="json" rows="12" spellcheck="false" class="{{ $input }} font-mono text-xs"></textarea>
+                            @error('json') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
+                            <p class="text-xs text-gray-400 mt-1">match (regex) — action: reply · reply_option · ask_user · abort · retry · wait</p>
+                        @else
+                            <label class="block text-xs font-medium text-gray-600 mb-1.5">Steps <span class="text-red-500">*</span></label>
+                            <div wire:key="steps-editor-library-{{ $editId ?? 'new' }}">
+                                @include('livewire.admin.services.partials.steps-editor', ['model' => 'json'])
+                            </div>
+                            @error('json') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
+                        @endif
                     </div>
                     <div>
                         <label class="block text-xs font-medium text-gray-600 mb-1.5">Note</label>

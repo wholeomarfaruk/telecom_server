@@ -249,3 +249,6 @@ import Chart from 'chart.js/auto';
 window.Chart = Chart;
 
 // ChartJs==================================================END
+
+// USSD steps editor (Library + action form) ================
+import './steps-editor';

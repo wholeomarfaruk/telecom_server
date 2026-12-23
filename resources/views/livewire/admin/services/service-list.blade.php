@@ -402,7 +402,7 @@
                             $typeOptions = $actionProductId !== '' ? (\App\Models\Product::find((int) $actionProductId)?->accountTypeOptions() ?? []) : [];
                             $chosenScript = $actionScriptId !== '' ? $scripts->firstWhere('id', (int) $actionScriptId) : null;
                         @endphp
-                        <div class="grid md:grid-cols-2 gap-3">
+                        <div class="grid gap-3">
                             <div>
                                 <label class="block text-xs font-medium text-gray-600 mb-1.5"><i class="bx bx-library text-gray-400"></i> Script</label>
                                 <select wire:model.live="actionScriptId" class="{{ $input }} mb-2">
@@ -416,10 +416,11 @@
                                     <pre class="rounded-lg bg-gray-50 border border-gray-200 p-2 text-xs font-mono text-gray-600 max-h-48 overflow-auto">{{ json_encode($chosenScript->steps, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) }}</pre>
                                     <p class="text-xs text-gray-400 mt-1">Linked: fix it in the Library and every action using it gets the fix.</p>
                                 @else
-                                    <textarea wire:model="actionSteps" rows="10" spellcheck="false" class="{{ $input }} font-mono text-xs"></textarea>
+                                    <div wire:key="steps-editor-action-{{ $actionId ?? 'new' }}">
+                                        @include('livewire.admin.services.partials.steps-editor', ['model' => 'actionSteps'])
+                                    </div>
                                     @error('actionSteps') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
-                                    <div class="flex items-center justify-between gap-2 mt-1">
-                                        <p class="text-xs text-gray-400">action: dial · reply · wait — value — expect (regex) — final</p>
+                                    <div class="flex items-center justify-end gap-2 mt-1">
                                         <button wire:click="saveStepsToLibrary" type="button" class="shrink-0 text-xs font-medium text-indigo-600 hover:underline"><i class="bx bx-save"></i> Save to library</button>
                                     </div>
                                 @endif

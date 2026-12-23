@@ -31,6 +31,44 @@ class LibrarySeeder extends Seeder
                     ['action' => 'reply', 'value' => '{{PIN}}', 'final' => true],
                 ],
             ],
+            // From the old system (its api.php): the same menus and one-shot codes that ran there for years.
+            // The PIN is never copied: the phone fills {{PIN}} itself (a one-shot code needs the phone app from 2026-12-23 on).
+            ...collect([
+                ['bKash cash in', '*247#', 'bKash agent: *247# → 1 Cash In → number → amount → PIN. Use with "bKash errors".'],
+                ['Nagad cash in', '*167#', 'Nagad uddokta: *167# → 1 Cash In → number → amount → PIN. Use with "Nagad errors".'],
+                ['Rocket cash in', '*322#', 'Rocket agent: *322# → 1 Cash In → number → amount → PIN. Use with "Rocket errors".'],
+                ['Upay cash in', '*268#', 'Upay agent: *268# → 1 Cash In → number → amount → PIN.'],
+            ])->map(fn ($s) => ['name' => $s[0], 'note' => $s[2], 'steps' => [
+                ['action' => 'dial', 'value' => $s[1]],
+                ['action' => 'reply', 'value' => '1'],
+                ['action' => 'reply', 'value' => '{{msisdn}}'],
+                ['action' => 'reply', 'value' => '{{amount}}'],
+                ['action' => 'reply', 'value' => '{{PIN}}', 'final' => true],
+            ]])->all(),
+            [
+                'name' => 'DPDC prepaid meter (bKash)',
+                'note' => 'bKash agent: *247# → 3 Pay Bill → 1 → 3 → 2 DPDC prepaid → meter → contact number (token SMS) → amount → PIN. Use with "bKash errors".',
+                'steps' => [
+                    ['action' => 'dial', 'value' => '*247#'],
+                    ['action' => 'reply', 'value' => '3'],
+                    ['action' => 'reply', 'value' => '1'],
+                    ['action' => 'reply', 'value' => '3'],
+                    ['action' => 'reply', 'value' => '2'],
+                    ['action' => 'reply', 'value' => '{{msisdn}}'],
+                    ['action' => 'reply', 'value' => '{{contact}}'],
+                    ['action' => 'reply', 'value' => '{{amount}}'],
+                    ['action' => 'reply', 'value' => '{{PIN}}', 'final' => true],
+                ],
+            ],
+            // Operators: one code with everything in it (retailer SIM). It acts on dial.
+            ...collect([
+                ['GP recharge', '*444*0*{{msisdn}}*{{amount}}*{{PIN}}#', 'GP retailer (FlexiLoad), one code. Use with "GP recharge (FlexiLoad)".'],
+                ['Banglalink recharge', '*555*{{msisdn}}*{{amount}}*{{PIN}}#', 'Banglalink retailer (iTopUP), one code. Use with "Banglalink recharge (iTopUP)".'],
+                ['Robi recharge', '*888*{{msisdn}}*{{amount}}*{{PIN}}#', 'Robi retailer (EasyLoad), one code. Use with "Robi/Airtel recharge (EasyLoad)".'],
+                ['Airtel recharge', '*444*1*{{msisdn}}*{{amount}}*1*{{PIN}}#', 'Airtel retailer (EasyLoad), one code. Use with "Robi/Airtel recharge (EasyLoad)".'],
+            ])->map(fn ($s) => ['name' => $s[0], 'note' => $s[2], 'steps' => [
+                ['action' => 'dial', 'value' => $s[1], 'final' => true],
+            ]])->all(),
         ];
 
         // "Connection problem or invalid MMI code": wait 5 seconds and dial again (once only; then failed, staff check and Send again).
