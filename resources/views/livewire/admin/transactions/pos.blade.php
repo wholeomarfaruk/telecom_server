@@ -195,7 +195,9 @@
                             <span class="block text-[11px] text-gray-400">{{ $tx->direction === '+' ? 'from' : 'to' }}{{ $tx->account_type ? ' · ' . $tx->account_type : '' }}</span>
                             @if ($tx->customer_number && strlen(\App\Models\CustomerAccount::digits($tx->customer_number)) >= 4)
                                 @canany(['transaction.manage', 'profile.edit'])
-                                    @if (! $tx->profile)
+                                    @if (! $tx->profile && isset($numberOwners[\App\Models\CustomerAccount::digits($tx->customer_number)]))
+                                        <span class="block text-[11px] text-gray-400 truncate max-w-full" title="Already saved under this customer">{{ \Illuminate\Support\Str::limit($numberOwners[\App\Models\CustomerAccount::digits($tx->customer_number)], 14) }}'s number</span>
+                                    @elseif (! $tx->profile)
                                         <button type="button" wire:click="openSaveNumber({{ $tx->id }})" class="text-[11px] font-medium text-indigo-600 hover:underline truncate max-w-full" title="Pick or add the customer and save this number under them">
                                             + Save to customer
                                         </button>

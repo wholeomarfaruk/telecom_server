@@ -962,6 +962,17 @@ class Pos extends Component
         $this->dispatch('toast', ['type' => 'success', 'message' => "{$digits} saved to {$profile->display_name}"]);
     }
 
+    /** Requests with nobody on them whose number is already saved under a customer: number => their name. */
+    protected function numberOwners($rows): array
+    {
+        $numbers = collect($rows)->whereNull('profile_id')->pluck('customer_number')->filter()
+            ->map(fn ($n) => CustomerAccount::digits($n))->filter(fn ($n) => strlen($n) >= 4)->unique();
+
+        return $numbers->isEmpty() ? [] : CustomerAccount::with('profile:id,display_name')->whereIn('number', $numbers)
+            ->orderByDesc('last_used_at')->get(['profile_id', 'number'])->filter(fn ($a) => $a->profile)
+            ->unique('number')->mapWithKeys(fn ($a) => [$a->number => $a->profile->display_name])->all();
+    }
+
     /** "profile_id|number" of these requests' numbers already saved under their customer. */
     protected function savedNumbers($rows): array
     {
@@ -1110,6 +1121,7 @@ class Pos extends Component
             'counts' => $counts,
             'rows' => $rows,
             'savedNumbers' => $this->savedNumbers($rows),
+            'numberOwners' => $this->numberOwners($rows),
             'stats' => TodayStats::summary(),
             'phones' => $this->phones(),
             'shop' => ($shop = Shops::current()),
