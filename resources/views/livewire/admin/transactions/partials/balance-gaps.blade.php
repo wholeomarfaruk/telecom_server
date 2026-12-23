@@ -11,6 +11,7 @@
                 @php
                     $acc = $gap->account;
                     $amount = abs((float) $gap->gap);
+                    $left = \App\Services\Transactions\BalanceChecks::remaining($gap);
                     $out = (float) $gap->gap < 0;
                 @endphp
                 <div wire:key="gap-{{ $gap->id }}" class="px-4 py-2.5 text-xs" lang="bn">
@@ -34,10 +35,13 @@
                         @default
                             <p class="mt-0.5 text-amber-800">আনুমানিক ৳{{ number_format($amount, 2) }} {{ $out ? 'বের হয়েছে' : 'এসেছে' }} SMS ছাড়া। এই ওয়ালেটে অটো ব্যালেন্স চেক (check_balance) চালু নেই — নিজে দেখে নিন।</p>
                     @endswitch
+                    @if ((float) $gap->covered > 0)
+                        <p class="mt-0.5 text-emerald-700">৳{{ number_format((float) $gap->covered, 2) }} পাওয়া গেছে ({{ \Illuminate\Support\Str::limit((string) $gap->explained_note, 80) }}) — <b>৳{{ number_format($left, 2) }} এখনো বাকি</b></p>
+                    @endif
                     @can('transaction.manage')
                         <div class="mt-1.5 flex flex-wrap gap-1.5">
                             @if ($gap->status !== 'mismatch')
-                                <button type="button" wire:click="$dispatch('open-screenshot', { accountId: {{ (int) $gap->agent_sim_service_id }}, direction: '{{ $out ? '-' : '+' }}', amount: '{{ \App\Models\Product::amountText($amount) }}', checkId: {{ $gap->id }} })"
+                                <button type="button" wire:click="$dispatch('open-screenshot', { accountId: {{ (int) $gap->agent_sim_service_id }}, direction: '{{ $out ? '-' : '+' }}', amount: '{{ \App\Models\Product::amountText($left) }}', checkId: {{ $gap->id }} })"
                                     class="inline-flex items-center gap-1 px-2 py-1 font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100"><i class="bx bx-image-add"></i> Screenshot / add</button>
                             @endif
                             @if (\App\Services\Transactions\BalanceChecks::actionFor($acc ?? new \App\Models\AgentSimService()))

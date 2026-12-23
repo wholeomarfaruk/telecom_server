@@ -5,7 +5,9 @@ namespace App\Services\Agents;
 use App\Models\AgentDevice;
 use App\Models\AgentSimService;
 use App\Models\SharedProof;
+use App\Models\BalanceCheck;
 use App\Models\Transaction;
+use App\Services\Transactions\BalanceChecks;
 use App\Services\Transactions\ScreenshotReader;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
@@ -21,6 +23,10 @@ use Throwable;
  * and staff check it and confirm with their PIN, as with an uploaded screenshot.
  * The phone also reads it (ML Kit: English letters / digits, good at the TrxID):
  * a TrxID already in the list links the receipt to that entry, nothing to do.
+ *
+ * Every new receipt also makes the phone check the wallet's real balance (when the
+ * wallet has a "check_balance" action): our balance becomes the real one, and the
+ * form cross-matches it with the receipt's "new balance".
  */
 class SharedProofs
 {
@@ -64,7 +70,23 @@ class SharedProofs
             'shared_at' => $this->time($data['shared_at'] ?? null) ?? now(),
         ]);
 
+        if ($proof->account && ($check = $this->checkBalance($proof->account))) {
+            $proof->update(['balance_check_id' => $check->id]);
+        }
+
         return ['status' => 'stored', 'proof' => $proof];
+    }
+
+    /** The phone reads the wallet's real balance — once for several receipts shared together. */
+    protected function checkBalance(AgentSimService $account): ?BalanceCheck
+    {
+        if (! BalanceChecks::actionFor($account)) {
+            return null;
+        }
+        $recent = BalanceCheck::where('agent_sim_service_id', $account->id)->where('status', BalanceCheck::PENDING)
+            ->where('created_at', '>=', now()->subMinutes(2))->latest('id')->first();
+
+        return $recent ?? app(BalanceChecks::class)->checkNow($account);
     }
 
     /**

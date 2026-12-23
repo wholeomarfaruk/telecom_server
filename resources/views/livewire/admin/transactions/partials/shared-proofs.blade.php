@@ -22,6 +22,22 @@
                             @if ($proof->account) · {{ \App\Services\Transactions\TransactionService::accountLabel($proof->account) }} @endif
                         </p>
                         <p class="text-gray-400">{{ $proof->device?->nickname ?? 'Phone' }} · {{ local_time($proof->shared_at ?? $proof->created_at)?->format('h:i A') }}</p>
+                        @if ($bc = $proof->balanceCheck)
+                            <p class="mt-0.5" lang="bn">
+                                @if ($bc->status === 'pending')
+                                    <span class="text-sky-700"><i class="bx bx-loader-alt bx-spin"></i> ব্যালেন্স চেক হচ্ছে…</span>
+                                @elseif ($bc->real_balance !== null)
+                                    <span class="text-gray-700">ওয়ালেট ৳{{ number_format((float) $bc->real_balance, 2) }}</span>
+                                    @if (abs((float) $bc->gap) >= 1)
+                                        <span class="text-amber-700">· ৳{{ number_format(abs((float) $bc->gap), 2) }} {{ (float) $bc->gap < 0 ? 'কম' : 'বেশি' }} ছিল</span>
+                                    @else
+                                        <span class="text-emerald-700">· মিলেছে</span>
+                                    @endif
+                                @else
+                                    <span class="text-amber-700">ব্যালেন্স চেক হয়নি</span>
+                                @endif
+                            </p>
+                        @endif
                         @if ($proof->trx_id)
                             <p class="mt-0.5 font-mono text-gray-700">TrxID {{ $proof->trx_id }}</p>
                         @endif

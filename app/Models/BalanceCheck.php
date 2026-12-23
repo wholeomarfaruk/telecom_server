@@ -25,14 +25,14 @@ class BalanceCheck extends Model
 
     protected $fillable = [
         'agent_sim_service_id', 'phone_sms_id', 'msg_id', 'status', 'reason', 'our_balance', 'sms_before', 'sms_balance',
-        'real_balance', 'gap', 'response', 'explained_by', 'explained_note', 'done_at',
+        'real_balance', 'gap', 'covered', 'response', 'explained_by', 'explained_note', 'done_at',
     ];
 
     protected function casts(): array
     {
         return [
             'our_balance' => 'decimal:2', 'sms_before' => 'decimal:2', 'sms_balance' => 'decimal:2',
-            'real_balance' => 'decimal:2', 'gap' => 'decimal:2', 'done_at' => 'datetime',
+            'real_balance' => 'decimal:2', 'gap' => 'decimal:2', 'covered' => 'decimal:2', 'done_at' => 'datetime',
         ];
     }
 

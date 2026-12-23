@@ -17,7 +17,7 @@ class SharedProof extends Model
 
     protected $fillable = [
         'agent_device_id', 'agent_sim_service_id', 'msg_id', 'app_package', 'path', 'sha1', 'text', 'ocr_text', 'trx_id',
-        'status', 'transaction_id', 'handled_by', 'handled_at', 'shared_at',
+        'status', 'transaction_id', 'balance_check_id', 'handled_by', 'handled_at', 'shared_at',
     ];
 
     protected function casts(): array
@@ -38,6 +38,11 @@ class SharedProof extends Model
     public function transaction(): BelongsTo
     {
         return $this->belongsTo(Transaction::class);
+    }
+
+    public function balanceCheck(): BelongsTo
+    {
+        return $this->belongsTo(BalanceCheck::class);
     }
 
     public function url(): ?string

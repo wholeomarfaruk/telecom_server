@@ -159,7 +159,7 @@ class ScreenshotReader
     }
 
     /** "12:48am 23/12/26" (bKash) or "23/12/2026 12:48 AM" → "2026-12-23 00:48". */
-    protected static function timeOf(string $text): ?string
+    public static function timeOf(string $text): ?string
     {
         if (preg_match('/(\d{1,2}):(\d{2})\s*([ap]\.?m)\.?\s*,?\s*(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/iu', $text, $m)) {
             [, $h, $i, $ap, $d, $mo, $y] = $m;

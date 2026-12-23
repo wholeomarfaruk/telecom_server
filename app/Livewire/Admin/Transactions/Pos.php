@@ -1022,7 +1022,7 @@ class Pos extends Component
                 ->whereIn('status', [...\App\Models\BalanceCheck::OPEN, \App\Models\BalanceCheck::PENDING])
                 ->where('created_at', '>=', now()->subDays(3))->latest('id')->limit(10)->get(),
             'shared' => auth()->user()->can('transaction.manage')
-                ? \App\Models\SharedProof::with(['account.service', 'device:id,nickname'])->where('status', \App\Models\SharedProof::NEW)
+                ? \App\Models\SharedProof::with(['account.service', 'device:id,nickname', 'balanceCheck'])->where('status', \App\Models\SharedProof::NEW)
                     ->where('created_at', '>=', now()->subDays(7))->latest('id')->limit(10)->get()
                 : collect(),
             'drawerData' => $this->drawerData(),

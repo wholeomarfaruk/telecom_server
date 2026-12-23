@@ -79,11 +79,25 @@ class AgentSimService extends Pivot
     }
 
     /** Record a new balance (manual entry, the app, or a parsed SMS). */
-    public function setBalance(float|string $amount, string $source): void
+    /** Balances the wallet itself reported (USSD check, SMS, wallet app) — not typed or worked out by us. */
+    public const WALLET_SOURCES = ['ussd', 'sms', 'app'];
+
+    /**
+     * Does our balance already count something done at $at? Yes when the wallet reported
+     * it after that (a balance check or a wallet SMS since then includes it).
+     */
+    public function balanceCounts(\DateTimeInterface $at): bool
+    {
+        return $this->balance !== null && in_array($this->balance_source, self::WALLET_SOURCES, true)
+            && $this->balance_updated_at !== null && $this->balance_updated_at->greaterThanOrEqualTo($at);
+    }
+
+    /** $at: when the wallet had this balance (an SMS's time), default now. */
+    public function setBalance(float|string $amount, string $source, ?\DateTimeInterface $at = null): void
     {
         $this->forceFill([
             'balance' => round((float) $amount, 2),
-            'balance_updated_at' => now(),
+            'balance_updated_at' => $at ?? now(),
             'balance_source' => $source,
         ])->save();
     }

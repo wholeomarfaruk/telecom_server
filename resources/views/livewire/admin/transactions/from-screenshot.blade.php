@@ -41,7 +41,7 @@
                 <p class="text-xs text-gray-500 mt-0.5" lang="bn">অ্যাপে করা লেনদেনের SMS আসে না। স্ক্রিনশট দিন — লেখা পড়ে ফর্ম ভরে যাবে। সেভ করার আগে সব মিলিয়ে নিন।</p>
                 @if ($check)
                     <p class="mt-2 text-xs rounded-lg bg-amber-50 border border-amber-200 text-amber-800 px-3 py-2" lang="bn">
-                        ব্যালেন্সে ৳{{ number_format(abs((float) $check->gap), 2) }} {{ (float) $check->gap < 0 ? 'কম' : 'বেশি' }} — SMS ছাড়া {{ (float) $check->gap < 0 ? 'বের হয়েছে' : 'এসেছে' }}। এটার স্ক্রিনশট দিন।
+                        ব্যালেন্সে ৳{{ number_format(abs((float) $check->gap), 2) }} {{ (float) $check->gap < 0 ? 'কম' : 'বেশি' }} — SMS ছাড়া {{ (float) $check->gap < 0 ? 'বের হয়েছে' : 'এসেছে' }}{{ (float) $check->covered > 0 ? '; ৳' . number_format((float) $check->covered, 2) . ' পাওয়া গেছে, ৳' . number_format(\App\Services\Transactions\BalanceChecks::remaining($check), 2) . ' বাকি' : '' }}। এটার স্ক্রিনশট দিন (একাধিক লেনদেন হলে একটা একটা করে)।
                     </p>
                 @endif
             </div>
@@ -61,12 +61,43 @@
                 @if ($proofId)
                     <p class="text-xs text-indigo-700"><i class="bx bx-share-alt"></i> Shared from the phone — kept as the entry's proof.</p>
                 @endif
-                @if ($readBalance !== null || $readAt)
-                    <p class="text-xs text-gray-500" lang="bn">
-                        @if ($readAt) রসিদের সময় {{ \Illuminate\Support\Carbon::parse($readAt)->format('d M, h:i A') }}। @endif
-                        @if ($readBalance !== null) রসিদে নতুন ব্যালেন্স ৳{{ $readBalance }} — শেষ লেনদেন হলে "Set balance" দিয়ে মিলিয়ে নিন। @endif
-                    </p>
+                {{-- Cross-match: the receipt's balance · the wallet's real balance (the phone checks it on a share) · ours --}}
+                @if ($readBalance !== null || $readAt || $proofCheck)
+                    @php
+                        $wallet = $balanceAccount && in_array($balanceAccount->balance_source, \App\Models\AgentSimService::WALLET_SOURCES, true) ? $balanceAccount : null;
+                        $checking = $proofCheck && $proofCheck->status === \App\Models\BalanceCheck::PENDING;
+                    @endphp
+                    <div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700 space-y-0.5" lang="bn" @if ($checking) wire:poll.3s="refreshCheck" @endif>
+                        @if ($readAt)
+                            <p>রসিদের সময় {{ \Illuminate\Support\Carbon::parse($readAt)->format('d M, h:i A') }}</p>
+                        @endif
+                        @if ($readBalance !== null)
+                            <p>রসিদে নতুন ব্যালেন্স <b>৳{{ $readBalance }}</b></p>
+                        @endif
+                        @if ($checking)
+                            <p class="text-sky-700"><i class="bx bx-loader-alt bx-spin"></i> ফোন ওয়ালেটের আসল ব্যালেন্স চেক করছে…</p>
+                        @elseif ($proofCheck && $proofCheck->real_balance === null && $proofCheck->status !== \App\Models\BalanceCheck::PENDING)
+                            <p class="text-amber-700">ব্যালেন্স চেক হয়নি — *247# এ নিজে দেখে নিন।</p>
+                        @endif
+                        @if ($wallet)
+                            <p>ওয়ালেটের ব্যালেন্স <b>৳{{ number_format((float) $wallet->balance, 2) }}</b> <span class="text-gray-400">({{ local_time($wallet->balance_updated_at)?->format('h:i A') }}, {{ $wallet->balance_source === 'ussd' ? 'USSD চেক' : 'SMS' }})</span></p>
+                            @if ($readBalance !== null)
+                                @if (abs((float) str_replace(',', '', $readBalance) - (float) $wallet->balance) < 0.01)
+                                    <p class="text-emerald-700 font-medium"><i class="bx bx-check-circle"></i> রসিদের ব্যালেন্স আর ওয়ালেটের ব্যালেন্স মিলেছে — এটাই শেষ লেনদেন।</p>
+                                @else
+                                    <p class="text-amber-700">মেলেনি: রসিদ ৳{{ $readBalance }}, ওয়ালেট এখন ৳{{ number_format((float) $wallet->balance, 2) }} — রসিদের পরে আরও লেনদেন হয়েছে, নাহলে পুরনো রসিদ।</p>
+                                @endif
+                            @endif
+                        @elseif ($balanceAccount && $balanceAccount->balance !== null)
+                            <p>আমাদের হিসাবে ব্যালেন্স ৳{{ number_format((float) $balanceAccount->balance, 2) }}</p>
+                        @endif
+                    </div>
                 @endif
+                <label class="flex items-start gap-2 text-xs text-gray-700 cursor-pointer" lang="bn">
+                    <input type="checkbox" wire:model="counted" class="mt-0.5 rounded border-gray-300 text-indigo-600">
+                    <span>ওয়ালেটের ব্যালেন্সে আগেই ধরা আছে — সেভ করলে আমাদের ব্যালেন্স বদলাবে না
+                        <span class="block text-gray-400">(ব্যালেন্স চেক / SMS এই লেনদেনের পরে এসেছে। না হলে টিক তুলে দিন।)</span></span>
+                </label>
 
                 <details class="text-xs" @if (trim($text) !== '') open @endif>
                     <summary class="cursor-pointer text-indigo-600 select-none">Text read from the picture (fix it, or paste an SMS / notification)</summary>

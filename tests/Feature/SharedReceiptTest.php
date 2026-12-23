@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Livewire\Admin\Transactions\FromScreenshot;
 use App\Livewire\Admin\Transactions\Pos;
 use App\Models\BalanceCheck;
+use App\Models\PhoneSms as PhoneSmsModel;
 use App\Models\SharedProof;
 use App\Models\Transaction;
 use App\Services\Agents\SharedProofs;
@@ -186,4 +187,167 @@ class SharedReceiptTest extends TestCase
         $tx = app(TransactionService::class)->createRequest($request, $admin, 'admin');   // POS: staff may send less
         $this->assertSame('10.00', $tx->amount);
     }
+
+    protected function nagadCheckAction(\App\Models\ServiceAction $like): \App\Models\ServiceAction
+    {
+        return \App\Models\ServiceAction::create([
+            'service_id' => $like->service_id, 'code' => \App\Services\Transactions\BalanceChecks::ACTION, 'name' => 'Check balance', 'ussd_code' => '*167#',
+            'steps' => [['action' => 'dial', 'value' => '*167#'], ['action' => 'reply', 'value' => '{{PIN}}', 'final' => true]],
+            'rules' => [], 'requires_pin' => true, 'is_active' => true, 'show_in_pos' => false,
+        ]);
+    }
+
+    public function test_shared_receipt_checks_the_balance_and_is_not_counted_twice(): void
+    {
+        Storage::fake('public');
+        \Illuminate\Support\Carbon::setTestNow(\Illuminate\Support\Carbon::parse('2026-12-23 00:50', site_timezone()));   // just after the receipt (00:48)
+        [$phone, $account, $action, $admin] = $this->nagadSetup();   // our balance 5000
+        $action->update(['show_in_pos' => true]);
+        $action->product->update(['min_amount' => null]);
+        $this->nagadCheckAction($action);
+        $this->actingAs($admin);
+
+        // Shared: the phone is asked for the real balance, once for receipts shared together.
+        $proof = app(SharedProofs::class)->record($phone, ['id' => 'share-5', 'package' => 'com.konasl.nagad'], UploadedFile::fake()->image('a.png'))['proof'];
+        $check = $proof->balanceCheck;
+        $this->assertSame(BalanceCheck::PENDING, $check->status);
+        $this->assertNotNull($check->msg_id);
+        $again = app(SharedProofs::class)->record($phone, ['id' => 'share-6', 'package' => 'com.konasl.nagad'], UploadedFile::fake()->image('b.png', 20, 20))['proof'];
+        $this->assertSame($check->id, $again->balance_check_id);
+
+        // The wallet says 4990: ৳10 went out on the app.
+        app(\App\Services\Transactions\BalanceChecks::class)->applyResult(['msg_id' => $check->msg_id, 'status' => 'success', 'response' => 'Your current balance is Tk 4990.00']);
+        $this->assertSame('4990.00', $account->fresh()->balance);
+        $this->assertSame(BalanceCheck::GAP, $check->fresh()->status);
+
+        Livewire::test(FromScreenshot::class)
+            ->call('start', null, null, null, null, null, $proof->id)
+            ->set('latin', self::SHARE_ENG)->set('text', self::SHARE_BOTH)->call('readText')
+            ->assertSet('checkId', $check->id)      // the ৳10 the check found
+            ->assertSet('counted', true)            // the wallet's 4990 already counts it
+            ->assertSee('ওয়ালেটের ব্যালেন্স')
+            ->set('actionId', (string) $action->id)->set('pin', '1234')
+            ->call('save')->assertHasNoErrors();
+
+        $tx = Transaction::where('trx_id', 'DLN28QORS4')->sole();
+        $this->assertSame('4990.00', $account->fresh()->balance);   // not 4980: not counted twice
+        $this->assertSame('5000.00', $tx->balance_before);
+        $this->assertSame('4990.00', $tx->balance_after);
+        $this->assertSame(BalanceCheck::EXPLAINED, $check->fresh()->status);
+        \Illuminate\Support\Carbon::setTestNow();
+    }
+
+    public function test_receipt_older_than_the_balance_moves_it(): void
+    {
+        [, $account, $action, $admin] = $this->nagadSetup();
+        $account->setBalance(5000, 'ussd');          // checked before the receipt …
+        $this->travel(1)->days();                    // … the receipt is from later
+        $this->actingAs($admin);
+
+        Livewire::test(FromScreenshot::class)->call('start', $account->id)
+            ->set('text', "সেন্ড মানি\n01812565862\nসময় ট্রানজেকশন আইডি\n".now(site_timezone())->format('h:ia d/m/y')." AB12CD34EF\nসর্বমোট\n৳100.00")
+            ->call('readText')
+            ->assertSet('amount', '100')
+            ->assertSet('counted', false);
+    }
+
+    public function test_gap_card_entry_keeps_the_checked_balance(): void
+    {
+        [, $account, $action, $admin] = $this->nagadSetup();
+        $action->update(['show_in_pos' => true]);
+        $action->product->update(['min_amount' => null]);
+        $account->setBalance(4990, 'ussd');   // the check found ৳10 gone
+        $gap = BalanceCheck::create(['agent_sim_service_id' => $account->id, 'status' => BalanceCheck::GAP, 'our_balance' => 5000, 'real_balance' => 4990, 'gap' => -10]);
+        $this->actingAs($admin);
+
+        Livewire::test(FromScreenshot::class)->call('start', $account->id, '-', '10', $gap->id)
+            ->assertSet('counted', true)
+            ->set('number', '01812565862')->set('actionId', (string) $action->id)->set('pin', '1234')
+            ->call('save')->assertHasNoErrors();
+
+        $this->assertSame('4990.00', $account->fresh()->balance);
+    }
+
+    protected function nagadSms(string $amount, string $trx, string $balance, string $time): string
+    {
+        return "Cash Out Received.\nAmount: Tk {$amount}\nCustomer: 0188***0859\nTxnID: {$trx}\nComm: Tk 0.00\nBalance: Tk {$balance}\n23/12/2026 {$time}";
+    }
+
+    public function test_a_gap_of_two_app_sends_is_found_receipt_by_receipt(): void
+    {
+        $tz = site_timezone();
+        \Illuminate\Support\Carbon::setTestNow(\Illuminate\Support\Carbon::parse('2026-12-23 09:00', $tz));
+        [$phone, $account, $action, $admin] = $this->nagadSetup();
+        $action->update(['show_in_pos' => true]);
+        $action->product->update(['min_amount' => null]);
+        $this->nagadCheckAction($action);
+        $account->setBalance(1000, 'sms');
+        $this->actingAs($admin);
+
+        // 09:10 and 09:20: ৳200 + ৳200 sent on the app (no SMS). 09:30: a ৳100 cash out with its SMS says ৳700, not ৳1100.
+        \Illuminate\Support\Carbon::setTestNow(\Illuminate\Support\Carbon::parse('2026-12-23 09:30', $tz));
+        app(\App\Services\Agents\IncomingSms::class)->record($phone, ['slot' => 1, 'from' => 'NAGAD', 'received_at' => now()->timestamp, 'body' => $this->nagadSms('100.00', '76GAP0001', '700.00', '09:30')]);
+        $check = BalanceCheck::sole();
+        $this->assertSame('-400.00', $check->gap);
+        app(\App\Services\Transactions\BalanceChecks::class)->applyResult(['msg_id' => $check->msg_id, 'status' => 'success', 'response' => 'Your balance is Tk 700.00']);
+        $this->assertSame(BalanceCheck::GAP, $check->fresh()->status);
+        $this->assertSame('700.00', $account->fresh()->balance);
+
+        // Receipt 1 (09:10, ৳200): half of the gap; our balance stays the wallet's ৳700.
+        Livewire::test(FromScreenshot::class)->call('start', $account->id)
+            ->set('text', "সেন্ড মানি\n01812565862\nসময় ট্রানজেকশন আইডি\n09:10am 23/12/26 AA11BB22CC\nসর্বমোট\n৳200.00")
+            ->call('readText')
+            ->assertSet('checkId', $check->id)->assertSet('counted', true)
+            ->set('actionId', (string) $action->id)->set('pin', '1234')
+            ->call('save')->assertHasNoErrors();
+        $check->refresh();
+        $this->assertSame('200.00', $check->covered);
+        $this->assertSame(BalanceCheck::GAP, $check->status);   // ৳200 still missing
+        $this->assertSame(200.0, \App\Services\Transactions\BalanceChecks::remaining($check));
+
+        // Receipt 2 — a wallet notice / text with no time: the rest of the gap.
+        Livewire::test(FromScreenshot::class)->call('start', $account->id, null, null, null, "Send Money Tk 200.00 to 01812565862 successful. TrxID BB22CC33DD")
+            ->assertSet('checkId', $check->id)->assertSet('counted', true)
+            ->set('direction', '-')->set('actionId', (string) $action->id)->set('pin', '1234')
+            ->call('save')->assertHasNoErrors();
+
+        $check->refresh();
+        $this->assertSame('400.00', $check->covered);
+        $this->assertSame(BalanceCheck::EXPLAINED, $check->status);
+        $this->assertSame('700.00', $account->fresh()->balance);   // never counted twice
+        \Illuminate\Support\Carbon::setTestNow();
+    }
+
+    public function test_a_late_sms_goes_into_the_gap_and_never_takes_the_balance_back(): void
+    {
+        $tz = site_timezone();
+        \Illuminate\Support\Carbon::setTestNow(\Illuminate\Support\Carbon::parse('2026-12-23 09:00', $tz));
+        [$phone, $account, $action] = $this->nagadSetup();
+        $this->nagadCheckAction($action);
+        $account->setBalance(1000, 'sms');
+
+        // 09:30: a ৳100 cash out says ৳1300 — ৳200 came in at 09:10 whose SMS hasn't come.
+        \Illuminate\Support\Carbon::setTestNow(\Illuminate\Support\Carbon::parse('2026-12-23 09:30', $tz));
+        app(\App\Services\Agents\IncomingSms::class)->record($phone, ['slot' => 1, 'from' => 'NAGAD', 'received_at' => now()->timestamp, 'body' => $this->nagadSms('100.00', '76GAP0002', '1300.00', '09:30')]);
+        $check = BalanceCheck::sole();
+        app(\App\Services\Transactions\BalanceChecks::class)->applyResult(['msg_id' => $check->msg_id, 'status' => 'success', 'response' => 'Your balance is Tk 1300.00']);
+        $this->assertSame('200.00', $check->fresh()->gap);
+
+        // 09:45: the 09:10 SMS arrives late (phone was offline).
+        \Illuminate\Support\Carbon::setTestNow(\Illuminate\Support\Carbon::parse('2026-12-23 09:45', $tz));
+        app(\App\Services\Agents\IncomingSms::class)->record($phone, ['slot' => 1, 'from' => 'NAGAD',
+            'received_at' => \Illuminate\Support\Carbon::parse('2026-12-23 09:10', $tz)->timestamp, 'body' => $this->nagadSms('200.00', '76LATE001', '1200.00', '09:10')]);
+
+        $late = PhoneSmsModel::latest('id')->first();
+        $this->assertSame('money_in', $late->outcome);
+        $this->assertNull($late->flag, 'a late SMS is not doubted for its old balance');
+        $this->assertSame(1, Transaction::where('trx_id', '76LATE001')->count());
+        $this->assertSame('1300.00', $account->fresh()->balance, 'its old ৳1200 never takes the balance back');
+        $this->assertSame(1, BalanceCheck::count(), 'no new balance check for it');
+        $check->refresh();
+        $this->assertSame('200.00', $check->covered);
+        $this->assertSame(BalanceCheck::EXPLAINED, $check->status);
+        \Illuminate\Support\Carbon::setTestNow();
+    }
 }
+

@@ -228,4 +228,18 @@ class WalletAppAndBalanceCheckTest extends TestCase
             ->call('save')->assertHasErrors('pin');
         $this->assertSame(1, Transaction::where('trx_id', '76SHOT001')->count());
     }
+
+    public function test_bkash_check_balance_is_seeded_on_with_the_users_steps(): void
+    {
+        $check = ServiceAction::where('code', BalanceChecks::ACTION)->whereHas('service', fn ($q) => $q->where('code', 'bkash'))->sole();
+
+        $this->assertTrue($check->is_active);
+        $this->assertSame(['*247#', '9', '1'], array_column($check->steps, 'value'));   // My bKash → Check Balance
+        $pin = '~' . $check->rules[0]['match'] . '~';
+        $this->assertSame(1, preg_match($pin, 'Enter Menu PIN'));
+        $this->assertSame(1, preg_match($pin, 'Enter PIN to check balance'));
+        $this->assertSame(0, preg_match($pin, "1. Check Balance\n2. Reset PIN"));        // never into a menu
+        $this->assertSame(666.13, app(\App\Services\Transactions\WalletSmsParser::class)->parse('Your current balance is Tk 666.13')['balance']);
+    }
 }
+

@@ -618,8 +618,9 @@ class TransactionService
             $fee = $tx->fee;
         }
 
-        if (! empty($parsed['balance'])) {
-            $tx->account?->setBalance($parsed['balance'], 'sms');
+        // A late SMS (the wallet told a newer balance since) never takes the balance back.
+        if (! empty($parsed['balance']) && empty($parsed['late'])) {
+            $tx->account?->setBalance($parsed['balance'], 'sms', \App\Models\PhoneSms::find($phoneSmsId)?->received_at);
         }
 
         return $this->transition($tx, [Transaction::PENDING, Transaction::PROCESSING, Transaction::WAITING, Transaction::REVIEW], Transaction::SUCCESSFUL, null, 'Confirmed by SMS', [

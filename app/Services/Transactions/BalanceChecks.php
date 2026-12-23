@@ -251,6 +251,42 @@ class BalanceChecks
     }
 
     /** Staff explained a gap (entry added, or it was nothing to book). */
+    /** What of the gap no entry explains yet. */
+    public static function remaining(BalanceCheck $check): float
+    {
+        return round(abs((float) $check->gap) - (float) $check->covered, 2);
+    }
+
+    /**
+     * The gap this money belongs to, time-wise: an open gap of the account, the same
+     * way (out / in), that showed up after it was done, with at least this much still
+     * missing — the earliest such. E.g. ৳1000 → two ৳200 app sends → a ৳100 SMS says
+     * ৳500: one ৳400 gap; each ৳200 receipt or late SMS from before it goes into it.
+     */
+    public function gapFor(AgentSimService $account, string $direction, float $amount, ?\DateTimeInterface $at = null): ?BalanceCheck
+    {
+        if ($amount <= 0) {
+            return null;
+        }
+
+        return BalanceCheck::where('agent_sim_service_id', $account->id)->whereIn('status', BalanceCheck::OPEN)
+            ->where('created_at', '>=', now()->subDays(3))
+            ->when($at, fn ($q) => $q->where('created_at', '>=', \Illuminate\Support\Carbon::instance($at)->subMinutes(5)))
+            ->orderBy('id')->get()
+            ->first(fn (BalanceCheck $c) => ($direction === '-' ? (float) $c->gap < 0 : (float) $c->gap > 0)
+                && static::remaining($c) >= $amount - 0.01);
+    }
+
+    /** Money found for a gap (a receipt, a late SMS): counted in; all found = sorted. */
+    public function cover(BalanceCheck $check, float $amount, string $note, ?\App\Models\User $by = null): void
+    {
+        $covered = round((float) $check->covered + min($amount, max(0.0, static::remaining($check))), 2);
+        $left = round(abs((float) $check->gap) - $covered, 2);
+        $notes = trim(($check->explained_note ? $check->explained_note . ' · ' : '') . $note);
+        $check->update(['covered' => $covered, 'explained_note' => mb_substr($notes, -250)]
+            + ($left < 1 ? ['status' => BalanceCheck::EXPLAINED, 'explained_by' => $by?->id] : []));
+    }
+
     public function explain(BalanceCheck $check, \App\Models\User $by, ?string $note = null): void
     {
         $check->update(['status' => BalanceCheck::EXPLAINED, 'explained_by' => $by->id, 'explained_note' => $note ? mb_substr($note, 0, 250) : null]);

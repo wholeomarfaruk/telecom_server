@@ -61,6 +61,13 @@ class SmsTransactions
     /** Why the SMS being processed is doubtful (set by apply()). */
     protected ?string $flagReason = null;
 
+    /**
+     * A late SMS: the wallet reported a newer balance since its time (a balance check,
+     * a later SMS). Its balance is history: not checked against ours, never taken; its
+     * money goes into the gap that newer balance showed.
+     */
+    protected bool $late = false;
+
     /** Its balance didn't add up: the figures, for the phone's balance check (BalanceChecks). */
     protected ?array $gap = null;
 
@@ -89,6 +96,7 @@ class SmsTransactions
 
         $this->flagReason = null;
         $this->gap = null;
+        $this->late = false;
         [$rule, $ruleWallet] = $this->ruleFor($wallets, $sms->body) ?? [null, null];
         $outcome = $this->apply($sms, $wallets, $rule, $ruleWallet);
 
@@ -112,12 +120,28 @@ class SmsTransactions
     }
 
     /**
+     * When the wallet did it: the time in the SMS ("20/12/2026 21:30") when it is
+     * believable (within a day before the phone got it), else when the phone got it.
+     */
+    protected function walletTime(PhoneSms $sms): ?\Carbon\CarbonInterface
+    {
+        $got = $sms->received_at;
+        $said = ScreenshotReader::timeOf($sms->body);
+        $said = $said ? \Illuminate\Support\Carbon::parse($said, site_timezone()) : null;
+        if ($said && $got && $said->betweenIncluded($got->copy()->subDay(), $got->copy()->addMinutes(5))) {
+            return $said;
+        }
+
+        return $got;
+    }
+
+    /**
      * SmsGuard's balance check. A wallet app's own notification may carry no
      * balance: that alone is no reason to doubt it (only the app can post it).
      */
     protected function balanceProblem(PhoneSms $sms, ?AgentSimService $account, ?float $before, ?float $after, float $amount, string $direction): ?string
     {
-        if ($after === null && $sms->source === 'app') {
+        if (($after === null && $sms->source === 'app') || $this->late) {
             return null;
         }
         $problem = $this->guard->balanceProblem($before, $after, $amount, $direction);
@@ -157,8 +181,16 @@ class SmsTransactions
         // Balance just before this SMS: commission has no SMS of its own,
         // it is the part of the balance change the amount doesn't explain.
         $before = $account?->balance !== null ? (float) $account->balance : null;
+        $at = $this->walletTime($sms);
+        $this->late = $account !== null && $at !== null && $account->balance_updated_at !== null
+            && in_array($account->balance_source, AgentSimService::WALLET_SOURCES, true)
+            && $at->copy()->addMinutes(5)->lte($account->balance_updated_at);   // 5 min: phone clocks and minute-only SMS times
+        if ($this->late) {
+            $before = null;   // its balance before isn't ours now
+        }
         if ($parsed) {
             $parsed['balance_before'] = $before;
+            $parsed['late'] = $this->late;
         }
 
         // Money from one of our own SIMs (balance moved between our accounts): not a cash out.
@@ -188,9 +220,18 @@ class SmsTransactions
             return $outcome;
         }
 
-        // A doubtful SMS never overwrites the balance we trust.
-        if ($parsed && $parsed['balance'] !== null && $account && ! $this->flagReason) {
-            $account->setBalance($parsed['balance'], 'sms');
+        // A doubtful SMS never overwrites the balance we trust; a late one never takes it back.
+        if ($parsed && $parsed['balance'] !== null && $account && ! $this->flagReason && ! $this->late) {
+            $account->setBalance($parsed['balance'], 'sms', $sms->received_at);
+        }
+        // Late money: part of the gap the newer balance showed (time-wise), not a new balance move.
+        if ($this->late && $readable && in_array($outcome, ['money_in', 'confirmed'], true)) {
+            $dir = $outcome === 'money_in' ? '+' : '-';
+            $moved = (float) $parsed['amount'] + ($dir === '-' ? (float) ($parsed['fee'] ?? 0) : 0.0);
+            $checks = app(BalanceChecks::class);
+            if ($gap = $checks->gapFor($account, $dir, $moved, $at) ?? $checks->gapFor($account, $dir, (float) $parsed['amount'], $at)) {
+                $checks->cover($gap, $moved, 'SMS ' . local_time($at)?->format('d M h:i A') . ' ৳' . number_format((float) $parsed['amount'], 2));
+            }
         }
         if (in_array($outcome, ['money_in', 'confirmed'], true) && ! $this->flagReason) {
             $this->guard->learnSmsc($account, $sms->smsc);

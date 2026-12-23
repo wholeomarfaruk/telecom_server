@@ -161,27 +161,33 @@ class LibrarySeeder extends Seeder
         }
 
         // bKash "check_balance": the phone runs it when an SMS's balance doesn't add up (something was
-        // done on the wallet app, which sends no SMS) — see BalanceChecks. Picks "My bKash" → "Check
-        // Balance" by their text, then the PIN only on a PIN screen; any other menu stops before the PIN.
-        // OFF until an admin tests it on a SIM (Services → bKash → Check balance → Test) and turns it on.
+        // done on the wallet app, which sends no SMS) — see BalanceChecks — and on POS "Check now".
+        // *247# → 9 (My bKash) → 1 (Check Balance) → PIN when it asks → the balance screen.
+        // The PIN goes only on an "Enter … PIN" screen (never a menu that lists "Reset PIN").
         if ($bkash = \App\Models\Service::where('code', 'bkash')->first()) {
-            \App\Models\ServiceAction::firstOrCreate(['service_id' => $bkash->id, 'code' => \App\Services\Transactions\BalanceChecks::ACTION], [
-                'name' => 'Check balance (auto, when an SMS doesn\'t add up)',
+            $check = [
+                'name' => 'Check balance',
                 'ussd_code' => '*247#',
                 'steps' => [
-                    ['action' => 'dial', 'value' => '*247#', 'expect' => '(?i)pin'],
-                    ['action' => 'reply', 'value' => '{{PIN}}', 'final' => true],
+                    ['action' => 'dial', 'value' => '*247#'],
+                    ['action' => 'reply', 'value' => '9'],    // My bKash
+                    ['action' => 'reply', 'value' => '1'],    // Check Balance
                 ],
                 'rules' => [
-                    ['match' => '(?im)^\s*\d{1,2}\s*[.):-]\s*check\s*balance', 'action' => 'reply_option', 'value' => 'check\s*balance'],
-                    ['match' => '(?im)^\s*\d{1,2}\s*[.):-]\s*my\s*bkash', 'action' => 'reply_option', 'value' => 'my\s*bkash'],
+                    ['match' => '(?i)enter\s+(your\s+)?(bkash\s+)?(menu\s+)?pin', 'action' => 'reply', 'value' => '{{PIN}}'],
                 ],
                 'requires_pin' => true,
                 'timeout_seconds' => 60,
-                'is_active' => false,
+                'is_active' => true,
                 'show_in_pos' => false,
                 'show_in_customer' => false,
-            ]);
+            ];
+            $row = \App\Models\ServiceAction::firstOrNew(['service_id' => $bkash->id, 'code' => \App\Services\Transactions\BalanceChecks::ACTION]);
+            // New, or still the first seeded version (picked menus by name, off): the user's fixed steps, on.
+            $firstSteps = [['action' => 'dial', 'value' => '*247#', 'expect' => '(?i)pin'], ['action' => 'reply', 'value' => '{{PIN}}', 'final' => true]];
+            if (! $row->exists || $row->steps == $firstSteps) {
+                $row->fill($check)->save();
+            }
         }
         foreach ($ruleSets as $set) {
             $row = UssdRuleSet::firstOrCreate(['name' => $set['name']], $set);

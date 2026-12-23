@@ -354,6 +354,9 @@ the receipt waits in POS → **Shared receipts**; "Add entry" reads the picture 
 (Tesseract, Bangla + English) and staff confirm with their PIN. A TrxID already in the list
 (found in `ocr` / `text`) links the receipt to that entry straight away. Not sent yet (offline):
 kept in `files/proof_outbox/` and sent with the SMS outbox. 422 = dropped (not a picture, or empty).
+Each new receipt also makes the phone run the wallet's `check_balance` job (once for receipts
+shared within 2 minutes), so the server can cross-match the receipt's "new balance" with the
+wallet's real balance.
 
 ### Wallet balance: `POST /phone/balance`
 
