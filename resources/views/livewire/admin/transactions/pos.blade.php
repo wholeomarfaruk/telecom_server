@@ -802,8 +802,17 @@
         </div>
     </div>
 
-    {{-- ── PIN-protected action ── --}}
-    <div x-cloak x-data="{ open: @entangle('actModal') }" x-show="open" x-transition class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
+    {{-- ── PIN-protected action ── Opens with the cursor in the PIN (or the field that must be typed first: data-act-focus);
+         Enter confirms. The PIN bar sticks to the bottom, so the amount stays in view. --}}
+    <div x-cloak x-data="{
+            open: @entangle('actModal'),
+            toField() {
+                setTimeout(() => {
+                    const el = this.$root.querySelector('[data-act-focus]');
+                    if (this.open && el) { el.focus({ preventScroll: true }); el.select(); }
+                }, 60);
+            },
+        }" x-init="$watch('open', on => on && toField())" x-show="open" x-transition class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
         <div class="w-full max-w-sm max-h-[92vh] overflow-y-auto bg-white rounded-2xl shadow-2xl">
             @if ($act)
                 @php
@@ -820,7 +829,7 @@
                 <form wire:key="act-said-{{ $act->id }}" wire:submit.prevent="checkSaid" class="px-6 pb-5 space-y-3">
                     <p class="text-sm text-gray-600 text-center">Ask the customer for the number they sent from. The last 3 digits or the full number.</p>
                     <div>
-                        <input wire:model="actSaid" type="text" inputmode="numeric" autocomplete="off" data-lpignore="true" data-1p-ignore maxlength="16" placeholder="Last 3 digits" autofocus
+                        <input wire:model="actSaid" type="text" inputmode="numeric" autocomplete="off" data-lpignore="true" data-1p-ignore maxlength="16" placeholder="Last 3 digits" data-act-focus x-init="toField()"
                             class="{{ $input }} text-center font-mono text-lg">
                         @error('actSaid') <p class="text-xs text-red-500 mt-1 text-center">{{ $message }}</p> @enderror
                     </div>
@@ -847,7 +856,7 @@
                     @if (in_array($actType, ['send', 'done', 'fee'], true))
                         <div class="flex items-center gap-2">
                             <label class="text-xs font-medium text-gray-500 whitespace-nowrap">Fee we pay (৳)</label>
-                            <input wire:model="actFee" type="text" inputmode="decimal" autocomplete="off" placeholder="—" class="{{ $input }} !py-1.5 text-center font-semibold">
+                            <input wire:model="actFee" type="text" inputmode="decimal" autocomplete="off" placeholder="—" @if ($actType === 'fee') data-act-focus x-init="toField()" @endif class="{{ $input }} !py-1.5 text-center font-semibold">
                             <button type="button" wire:click="$set('actFee', '0')" class="shrink-0 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100" title="Wallet offer: no fee this time">Free</button>
                         </div>
                         <p class="-mt-2 text-[11px] text-gray-400">
@@ -951,14 +960,17 @@
                     @if ($actType === 'cancel' && $act->payment_status === 'paid')
                         <p class="text-xs text-amber-600">It was paid — it will be marked <b>refunded</b>.</p>
                     @endif
+                    <div wire:key="act-pin-{{ $actType }}" class="sticky bottom-0 z-10 -mx-6 -mb-5 space-y-3 border-t border-gray-100 bg-white px-6 pt-3 pb-5">
                     <div>
-                        <input wire:model="actPin" type="text" inputmode="numeric" autocomplete="off" data-lpignore="true" data-1p-ignore maxlength="6" placeholder="Action PIN" autofocus style="-webkit-text-security: disc"
+                        <input wire:model="actPin" type="text" inputmode="numeric" autocomplete="off" data-lpignore="true" data-1p-ignore maxlength="6" placeholder="Action PIN" style="-webkit-text-security: disc"
+                            @if ($actType !== 'fee') data-act-focus x-init="toField()" @endif
                             class="{{ $input }} text-center font-mono text-lg tracking-[0.5em]">
                         @error('actPin') <p class="text-xs text-red-500 mt-1 text-center">{{ $message }}</p> @enderror
                     </div>
                     <div class="grid grid-cols-2 gap-2 pt-1">
                         <button @click="open = false" type="button" class="px-4 py-2.5 text-sm font-medium text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Close</button>
                         <button type="submit" class="px-4 py-2.5 text-sm font-medium text-white rounded-lg {{ in_array($actType, ['cancel', 'fake'], true) ? 'bg-red-600 hover:bg-red-700' : 'bg-indigo-600 hover:bg-indigo-700' }}">{{ $actType === 'settle' ? 'Confirm cash out' : 'Confirm' }}</button>
+                    </div>
                     </div>
                 </form>
                 @endif
