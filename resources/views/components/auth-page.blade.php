@@ -2,8 +2,7 @@
 @props(['title', 'subtitle' => null])
 @php
     $siteName  = \App\Models\Setting::get('site_name', config('app.name'), 'general');
-    $logoWhite = \App\Models\Setting::get('site_logo_white', null, 'general');
-    $logoUrl   = $logoWhite ? file_path($logoWhite) : null;
+    $logoUrl   = site_logo();
 @endphp
 <!DOCTYPE html>
 <html lang="en">
@@ -12,6 +11,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ $title }} — {{ $siteName }}</title>
+    <x-site-favicon />
     @vite(['resources/sass/admin.scss', 'resources/css/admin.css', 'resources/js/admin.js'])
 </head>
 

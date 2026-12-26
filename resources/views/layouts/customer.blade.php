@@ -1,10 +1,8 @@
 @php
     $siteName = \App\Models\Setting::get('site_name', config('app.name'), 'general');
-    // Coloured header: the white logo first.
-    $logo = \App\Models\Setting::get('site_logo_white', null, 'general')
-        ?: \App\Models\Setting::get('site_logo', null, 'general')
-        ?: \App\Models\Setting::get('site_logo_symbol', null, 'general');
-    $logoUrl = $logo ? file_path($logo) : null;
+    // Coloured header: the white logo first; a coloured one gets a white plate so it can be read.
+    $logoWhiteUrl = site_logo('site_logo_white');
+    $logoUrl = $logoWhiteUrl ?? site_logo('site_logo', 'site_logo_symbol');
     $user = auth()->user();
 @endphp
 <!DOCTYPE html>
@@ -14,6 +12,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{{ $siteName }}</title>
+    <x-site-favicon />
     @vite(['resources/css/app.css', 'resources/js/app.js'])
     @livewireStyles
 </head>
@@ -36,7 +35,7 @@
         <div class="max-w-3xl mx-auto flex items-center justify-between gap-3 px-4 h-16">
             <div @click="tap()" class="flex items-center gap-3 min-w-0 select-none cursor-default">
                 @if ($logoUrl)
-                    <img src="{{ $logoUrl }}" alt="{{ $siteName }}" class="h-9 w-auto max-w-[8rem] object-contain" draggable="false">
+                    <img src="{{ $logoUrl }}" alt="{{ $siteName }}" class="h-9 w-auto max-w-[8rem] object-contain {{ $logoWhiteUrl ? '' : 'rounded-lg bg-white px-1.5 py-0.5' }}" draggable="false">
                 @else
                     <span class="w-9 h-9 rounded-xl bg-white/20 text-white flex items-center justify-center text-base font-bold">{{ mb_strtoupper(mb_substr($siteName, 0, 1)) }}</span>
                 @endif

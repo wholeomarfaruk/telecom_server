@@ -6,6 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="X-UA-Compatible" content="ie=edge">
     <title>Two-Factor Authentication — {{ \App\Models\Setting::get('site_name', config('app.name'), 'general') }}</title>
+    <x-site-favicon />
     @vite(['resources/sass/admin.scss', 'resources/css/admin.css', 'resources/js/admin.js'])
 </head>
 
@@ -13,8 +14,7 @@
 
     @php
         $siteName = \App\Models\Setting::get('site_name', config('app.name'), 'general');
-        $logoWhite = \App\Models\Setting::get('site_logo_white', null, 'general');
-        $logoUrl = $logoWhite ? file_path($logoWhite) : null;
+        $logoUrl = site_logo();
         $initial = strtoupper(mb_substr($siteName, 0, 1));
     @endphp
 

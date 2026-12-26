@@ -29,6 +29,24 @@ if (!function_exists('file_path')) {
     }
 }
 
+if (!function_exists('site_logo')) {
+    /**
+     * URL of the first of these Site Settings logos that is set (and whose file still exists).
+     * Light pages: site_logo, site_logo_black, site_logo_white. Null when there is none.
+     */
+    function site_logo(string ...$keys): ?string
+    {
+        foreach ($keys ?: ['site_logo', 'site_logo_black', 'site_logo_white'] as $key) {
+            $id = \App\Models\Setting::get($key, null, 'general');
+            if ($id && ($url = file_path($id))) {
+                return $url;
+            }
+        }
+
+        return null;
+    }
+}
+
 if (!function_exists('site_timezone')) {
     /**
      * The site's configured display timezone (falls back to config('app.timezone'), i.e. UTC storage).

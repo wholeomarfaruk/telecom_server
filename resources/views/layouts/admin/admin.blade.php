@@ -6,7 +6,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="X-UA-Compatible" content="ie=edge">
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <title>Laravel Starter Kit</title>
+    <title>{{ isset($title) ? $title . ' — ' : '' }}{{ \App\Models\Setting::get('site_name', config('app.name'), 'general') }}</title>
+    <x-site-favicon />
     @vite(['resources/sass/admin.scss', 'resources/css/admin.css', 'resources/js/admin.js'])
     @livewireStyles
     @stack('styles')
