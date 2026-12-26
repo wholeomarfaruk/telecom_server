@@ -14,7 +14,7 @@
             $siteName      = \App\Models\Setting::get('site_name', config('app.name'), 'general');
             // Dark sidebar: the white logo as it is; a coloured one gets a white plate so it can be read.
             $logoWhiteUrl  = site_logo('site_logo_white');
-            $logoUrl       = $logoWhiteUrl ?? site_logo('site_logo', 'site_logo_black');
+            $logoUrl       = site_logo('site_logo', 'site_logo_black');
             $logoSymbolUrl = site_logo('site_logo_symbol', 'site_logo');
             $initial       = strtoupper(mb_substr($siteName, 0, 1));
         @endphp
@@ -26,9 +26,14 @@
                  x-transition:enter-start="opacity-0"
                  x-transition:enter-end="opacity-100"
                  class="flex items-center gap-3 px-4 w-full overflow-hidden">
-                @if($logoUrl)
+                @if($logoWhiteUrl)
+                    <img src="{{ $logoWhiteUrl }}" alt="{{ $siteName }}"
+                         class="h-14 w-full object-contain object-left">
+                @elseif($logoUrl)
+                    {{-- Only the normal logo: logo + site name --}}
                     <img src="{{ $logoUrl }}" alt="{{ $siteName }}"
-                         class="h-14 object-contain {{ $logoWhiteUrl ? 'w-full object-left' : 'max-w-full rounded-lg bg-white px-2 py-1' }}">
+                         class="h-11 w-auto max-w-[6rem] shrink-0 rounded-lg bg-white p-1 object-contain">
+                    <span class="min-w-0 pr-8 sm:pr-0 text-white font-bold text-base tracking-tight truncate leading-tight">{{ $siteName }}</span>
                 @else
                     <div class="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center shrink-0 shadow-sm">
                         <span class="text-white font-black text-base leading-none select-none">{{ $initial }}</span>
