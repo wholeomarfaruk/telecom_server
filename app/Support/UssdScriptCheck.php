@@ -5,7 +5,7 @@ namespace App\Support;
 /** Checks a USSD script's steps and issue rules (action form + Library). Null = fine, else the message. */
 class UssdScriptCheck
 {
-    /** Steps: a list of { action: dial|reply|wait, value?, expect? (regex), final? }. */
+    /** Steps: a list of { action: dial|reply|wait|offers, value?, expect? (regex), final? }. */
     public static function stepsError(mixed $steps): ?string
     {
         if (! is_array($steps) || ! array_is_list($steps)) {
@@ -19,6 +19,14 @@ class UssdScriptCheck
             }
             if (in_array($step['action'], ['dial', 'reply'], true) && ! isset($step['value'])) {
                 return "Step {$n}: \"{$step['action']}\" needs a \"value\".";
+            }
+            if ($step['action'] === 'offers') {
+                if ($i === 0 || in_array('offers', array_column(array_slice($steps, 0, $i), 'action'), true)) {
+                    return "Step {$n}: one offer list, after the code is dialed.";
+                }
+                if (! preg_match('/^([*#]|\d{1,2})?$/', trim((string) ($step['value'] ?? '')))) {
+                    return "Step {$n}: the next page key is * or # or a number. Empty = as the screen says.";
+                }
             }
             if (isset($step['expect']) && ! self::validRegex($step['expect'])) {
                 return "Step {$n}: \"expect\" is not a valid regular expression.";

@@ -38,7 +38,8 @@ php artisan reverb:restart      # only with BROADCAST_CONNECTION=reverb
 php artisan up
 ```
 
-No `db:seed` is needed for an update.
+No full `db:seed` is needed for an update. For new starter items in the Library only (your own edits stay):
+`php artisan db:seed --class=LibrarySeeder --force`.
 
 ## B. A new server
 

@@ -276,8 +276,8 @@ class TransactionsTest extends TestCase
         // PIN: only where a script types {{PIN}} ("Uses PIN" on would mean every script).
         $this->cashIn->update(['requires_pin' => false, 'type_scripts' => ['postpaid' => $postpaid->id]]);
 
-        $send = fn (string $type) => $this->service()->send(
-            $this->service()->createRequest(['service_action_id' => $this->cashIn->id, 'number' => '01811222333', 'amount' => 500, 'account_type' => $type], $this->admin),
+        $send = fn (string $type, string $number = '01811222333') => $this->service()->send(
+            $this->service()->createRequest(['service_action_id' => $this->cashIn->id, 'number' => $number, 'amount' => 500, 'account_type' => $type], $this->admin),
             $this->admin, '1234', 'paid');
 
         Event::fake([AgentMessageEvent::class]);
@@ -287,8 +287,8 @@ class TransactionsTest extends TestCase
         $this->assertFalse($post['requires_pin']);
         Event::assertDispatched(AgentMessageEvent::class, fn (AgentMessageEvent $e) => ! array_key_exists('pin', $e->broadcastWith()['data']));
 
-        $pre = $this->jobMessage($send('prepaid'))->payload;
-        $this->assertSame(['*247#', '01811222333', '500', '{{PIN}}'], array_column($pre['steps'], 'value'));
+        $pre = $this->jobMessage($send('prepaid', '01811222444'))->payload;
+        $this->assertSame(['*247#', '01811222444', '500', '{{PIN}}'], array_column($pre['steps'], 'value'));
         $this->assertTrue($pre['requires_pin']);
     }
 
@@ -669,7 +669,7 @@ class TransactionsTest extends TestCase
         $this->assertSame($this->bkash->id, $chosen->agent_sim_service_id);
 
         // Auto (first 3, second 1) goes to the second.
-        $fourth = $this->service()->send($this->request(100), $this->admin, '1234', 'paid');
+        $fourth = $this->service()->send($this->request(100, '01811222444'), $this->admin, '1234', 'paid');
         $this->assertSame($phone2->id, $fourth->agent_device_id);
 
         // The router tells staff how busy each phone is.

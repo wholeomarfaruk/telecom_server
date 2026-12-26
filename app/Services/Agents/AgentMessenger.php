@@ -67,14 +67,14 @@ class AgentMessenger
 
         $tx = \App\Models\Transaction::with(['account', 'action'])->where('job_msg_id', $message->msg_id)->first();
         if (! $tx) {
-            // A "check balance" job: its account's PIN, when its action types it.
-            $pin = \App\Services\Transactions\BalanceChecks::pinFor($message->msg_id);
+            // A "check balance" / "check offers" job: its account's PIN, when its action types it.
+            $pin = \App\Services\Transactions\BalanceChecks::pinFor($message->msg_id) ?? \App\Services\Transactions\OfferChecks::pinFor($message->msg_id);
 
             return $pin ? ['pin' => $pin] : [];
         }
 
         // Only when the action types the PIN (ServiceAction::usesPin) — never more often than needed.
-        return $tx?->action?->usesPin($tx->account_type) && $tx->account?->pin ? ['pin' => $tx->account->pin] : [];
+        return $tx->runUsesPin() && $tx->account?->pin ? ['pin' => $tx->account->pin] : [];
     }
 
     /** Idempotent. Only the agent the message was sent to can ACK it. */
@@ -127,6 +127,11 @@ class AgentMessenger
         // "app-job-status": { msg_id | transaction, state: queued|running|done|unknown, position?, note? }
         if ($event === 'app-job-status') {
             app(\App\Services\Transactions\TransactionService::class)->applyJobStatus($agent, $data);
+        }
+
+        // "app-need-input": { msg_id, input_id, screen, seconds } — a USSD list, staff choose.
+        if ($event === 'app-need-input') {
+            app(\App\Services\Transactions\TransactionService::class)->askStaff($agent, $data);
         }
 
         // "app-balance": { slot, wallet, balance } — the phone read a wallet balance.

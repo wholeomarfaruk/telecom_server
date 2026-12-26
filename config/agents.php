@@ -33,6 +33,14 @@ return [
         'answer_seconds' => (int) env('AGENT_JOB_ANSWER_SECONDS', 30),
         // The phone said queued / running → ask again after this.
         'recheck_seconds' => (int) env('AGENT_JOB_RECHECK_SECONDS', 60),
+        // The USSD stopped answering in the middle: the phone cancels it after this many seconds
+        // and runs its next job. Before the PIN it tries once more by itself, never after it.
+        'step_wait_seconds' => (int) env('AGENT_JOB_STEP_WAIT_SECONDS', 25),
+        // The same after the PIN (the wallet's last answer is slower).
+        'final_wait_seconds' => (int) env('AGENT_JOB_FINAL_WAIT_SECONDS', 45),
+        // An "ask_user" rule: how long the phone holds the USSD open for staff's answer.
+        // The operator may close it sooner by itself.
+        'ask_seconds' => (int) env('AGENT_JOB_ASK_SECONDS', 90),
         // Never longer than this in all, from when the phone got it → Check.
         'max_running_seconds' => (int) env('AGENT_JOB_MAX_RUNNING_SECONDS', 900),
     ],

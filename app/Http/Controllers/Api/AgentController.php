@@ -161,13 +161,19 @@ class AgentController extends Controller
             'trx_id' => 'nullable|string|max:40',
             'balance' => 'nullable|numeric|min:0',
             'fee' => 'nullable|numeric|min:0',
+            'asked' => 'nullable|boolean',           // ended at a list no staff answered
             'screens' => 'nullable|array|max:30',   // every USSD screen of the session, for the timeline
             'screens.*' => 'nullable|string|max:500',
+            'pages' => 'nullable|array|max:20',     // an offer check: every page of the list
+            'pages.*' => 'nullable|string|max:2000',
         ]);
 
         $tx = $transactions->applyResult($request->attributes->get('agent'), $data);
         if (! $tx && isset($data['msg_id']) && \App\Models\BalanceCheck::where('msg_id', $data['msg_id'])->exists()) {
             return response()->json(['ok' => true, 'balance_check' => true]);
+        }
+        if (! $tx && \App\Services\Transactions\OfferChecks::find($request->attributes->get('agent'), $data)) {
+            return response()->json(['ok' => true, 'offer_check' => true]);
         }
 
         return $tx
@@ -187,6 +193,34 @@ class AgentController extends Controller
         return response()->json(['ok' => true, 'jobs_paused' => $agent->fresh()->jobsPaused()]);
     }
 
+    /** Before every dial: may the phone run this job now? */
+    public function jobStart(Request $request, \App\Services\Transactions\TransactionService $transactions): JsonResponse
+    {
+        $data = $request->validate(['msg_id' => 'required|uuid', 'attempt' => 'nullable|integer|min:0|max:10']);
+        $answer = $transactions->startJob($request->attributes->get('agent'), $data['msg_id'], (int) ($data['attempt'] ?? 0));
+
+        return $answer
+            ? response()->json(['ok' => true] + $answer)
+            : response()->json(['ok' => false, 'code' => 'job_not_found', 'message' => 'No such job for this phone.'], 404);
+    }
+
+    /** Approved phones only: "app-need-input" over HTTP (a USSD list, staff choose). */
+    public function jobInput(Request $request, \App\Services\Transactions\TransactionService $transactions): JsonResponse
+    {
+        $data = $request->validate([
+            'msg_id' => 'required|uuid',
+            'input_id' => 'required|string|max:64',
+            'screen' => 'required|string|max:2000',
+            'seconds' => 'nullable|integer|min:1|max:300',
+        ]);
+
+        $tx = $transactions->askStaff($request->attributes->get('agent'), $data);
+
+        return $tx
+            ? response()->json(['ok' => true, 'transaction' => $tx->reference, 'status' => $tx->status])
+            : response()->json(['ok' => false, 'code' => 'job_not_found', 'message' => 'No such job for this phone.'], 404);
+    }
+
     /** Approved phones only: "app-job-status" over HTTP (queued / running / done / unknown). */
     public function jobStatus(Request $request, \App\Services\Transactions\TransactionService $transactions): JsonResponse
     {
@@ -201,6 +235,9 @@ class AgentController extends Controller
         ]);
 
         $tx = $transactions->applyJobStatus($request->attributes->get('agent'), $data);
+        if (! $tx && \App\Services\Transactions\OfferChecks::find($request->attributes->get('agent'), $data)) {
+            return response()->json(['ok' => true, 'offer_check' => true]);
+        }
 
         return $tx
             ? response()->json(['ok' => true, 'transaction' => $tx->reference, 'status' => $tx->status])

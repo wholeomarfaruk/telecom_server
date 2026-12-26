@@ -12,6 +12,8 @@
                     </div>
                     <button type="button" wire:click="closeDetail" class="w-8 h-8 flex items-center justify-center rounded-full text-gray-400 hover:bg-gray-100"><i class="bx bx-x text-xl"></i></button>
                 </div>
+                {{-- Still moving: keep the status fresh (POS stops its own refresh while this is open); $live false: a form is open over it --}}
+                @if (($live ?? true) && in_array($detail->status, \App\Models\Transaction::ACTIVE, true)) <span wire:poll.3s wire:key="detail-live-{{ $detail->id }}"></span> @endif
                 <div class="p-5 space-y-4">
                     <div class="text-center">
                         <p class="text-3xl font-bold {{ $detail->direction === '+' ? 'text-emerald-600' : 'text-gray-900' }}">{{ $detail->direction }}{{ $tk($detail->amount) }}</p>
@@ -53,6 +55,7 @@
                             ['Created by', ($detail->creator?->name ?? $detail->channel) . ($detail->manual ? ' · by hand (no SMS / app)' : '')],
                             ['Sent by', $detail->sender?->name],
                             ['Note', $detail->shownText($detail->note)],
+                            ['Offer', $detail->offer['text'] ?? null],
                             ['Wallet reference', $detail->send_reference],
                         ] as [$label, $value])
                             @if ($value !== null && $value !== '')
@@ -83,11 +86,12 @@
                                         'Phone (USSD) answer' => empty($d['screens']) ? ($d['response'] ?? null) : null,
                                         'Phone said' => $d['reason'] ?? null,
                                         'SMS' => $hides['sms'] ? null : ($d['sms'] ?? null),
+                                        'Option to press' => $d['option'] ?? null,
                                         'Answer before sending again' => $d['previous_response'] ?? null,
                                         'Reason before sending again' => $d['previous_reason'] ?? null,
                                     ]), $hides['ussd'] ? array_flip(['USSD screens', 'Phone (USSD) answer', 'Phone said', 'Answer before sending again']) : []);
                                 @endphp
-                                <li class="ml-4">
+                                <li wire:key="event-{{ $event->id }}" class="ml-4">
                                     <span class="absolute -left-1.5 mt-1.5 w-3 h-3 rounded-full border-2 border-white {{ str_contains(\App\Models\Transaction::statusColor($event->to_status), 'emerald') ? 'bg-emerald-500' : (str_contains(\App\Models\Transaction::statusColor($event->to_status), 'red') ? 'bg-red-500' : 'bg-indigo-400') }}"></span>
                                     <p class="text-sm text-gray-800"><b>{{ \App\Models\Transaction::statusLabel($event->to_status) }}</b> · {{ $detail->shownText($event->note) }}</p>
                                     <p class="text-xs text-gray-400">{{ local_time($event->created_at)?->format('d M, h:i:s A') }}{{ $event->user ? ' · ' . $event->user->name : '' }}{{ ! empty($d['phone']) && ! $hides['sim'] ? ' · ' . $d['phone'] . ' SIM ' . ($d['slot'] ?? '?') : '' }}</p>
@@ -95,7 +99,7 @@
                                         <p class="mt-1 text-xs text-gray-700 leading-snug" lang="bn"><b>{{ $d['bn']['what'] }}</b> {{ $d['bn']['todo'] ?? '' }}</p>
                                     @endif
                                     @foreach ($said as $label => $text)
-                                        <details class="mt-1 group">
+                                        <details wire:ignore.self class="mt-1 group">
                                             <summary class="text-xs text-indigo-600 cursor-pointer select-none">{{ $label }}</summary>
                                             <p class="mt-1 text-xs text-gray-700 bg-gray-50 rounded p-2 whitespace-pre-line break-words">{{ $detail->shownText($text) }}</p>
                                         </details>

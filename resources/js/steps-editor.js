@@ -3,7 +3,7 @@
  * Advanced (the JSON that is saved). All three show the same steps. A mistake in Text or
  * JSON only marks that line red: the last correct steps stay saved, nothing breaks.
  *
- * Stored:  [{ "action": "dial|reply|wait", "value": "*247#", "expect": "(?i)send\\s*money", "final": true }]
+ * Stored:  [{ "action": "dial|reply|wait|offers", "value": "*247#", "expect": "(?i)send\\s*money", "final": true }]
  * Shown:   {number} {amount} {PIN} {contact} {type} {reference} instead of {{msisdn}} …,
  *          "send money, receiver" instead of the regex.
  *
@@ -13,6 +13,7 @@
  *          press {amount}    > pin
  *          press {PIN}       !last
  *          wait 3
+ *          offers            > pin        (a list to pick from; "offers *" = * for the next page)
  */
 
 const TOKENS = [
@@ -24,7 +25,7 @@ const TOKENS = [
     { word: 'reference', key: 'reference', label: 'Reference', hint: "staff's reference" },
 ];
 
-const VERBS = { dial: 'dial', press: 'reply', type: 'reply', reply: 'reply', send: 'reply', wait: 'wait' };
+const VERBS = { dial: 'dial', press: 'reply', type: 'reply', reply: 'reply', send: 'reply', wait: 'wait', offers: 'offers', offer: 'offers', list: 'offers' };
 
 /** {{msisdn}} → {number}, {{reference|1}} → {reference|1}. */
 export function friendlyValue(value) {
@@ -65,7 +66,9 @@ export function storedExpect(words) {
 /** Problems with one step, in plain words ('' = fine). */
 export function stepProblem(step, index) {
     const n = index + 1;
-    if (!['dial', 'reply', 'wait'].includes(step.action)) return `Step ${n}: choose Dial, Press or Wait.`;
+    if (!['dial', 'reply', 'wait', 'offers'].includes(step.action)) return `Step ${n}: choose Dial, Press, Offer list or Wait.`;
+    if (step.action === 'offers' && index === 0) return `Step ${n}: dial the code first, then the offer list.`;
+    if (step.action === 'offers' && !/^([*#]|\d{1,2})?$/.test(String(step.value ?? '').trim())) return `Step ${n}: the next page key is * or # or a number. Empty = as the screen says.`;
     if (step.action === 'dial' && !String(step.value ?? '').trim()) return `Step ${n}: write the code to dial, e.g. *247#`;
     if (step.action === 'reply' && !String(step.value ?? '').trim()) return `Step ${n}: write what to press or type, e.g. 1 or {number}`;
     if (step.action === 'wait' && !/^\d+(\.\d+)?$/.test(String(step.value ?? '').trim())) return `Step ${n}: wait needs seconds, e.g. 3`;
@@ -103,7 +106,7 @@ export function toRows(list) {
 
 /** Rows → text, one line a step. */
 export function toText(rows) {
-    const verb = { dial: 'dial', reply: 'press', wait: 'wait' };
+    const verb = { dial: 'dial', reply: 'press', wait: 'wait', offers: 'offers' };
     const lines = rows.map((r) => {
         let line = `${verb[r.action] ?? r.action} ${r.value}`.trimEnd();
         if (r.expect) line = line.padEnd(20) + ' > ' + r.expect;
@@ -128,7 +131,7 @@ export function fromText(text) {
         const [word, ...rest] = left.split(/\s+/);
         const action = VERBS[(word || '').toLowerCase()];
         if (!action) {
-            problems.push({ line: i + 1, message: `Line ${i + 1}: start with dial, press or wait (not "${word}").` });
+            problems.push({ line: i + 1, message: `Line ${i + 1}: start with dial, press, offers or wait (not "${word}").` });
             return;
         }
         let value = rest.join(' ');
@@ -145,7 +148,7 @@ export function fromText(text) {
 
 /** "*247# → 1 → Number → Amount → PIN" */
 export function flowLine(rows) {
-    return rows.filter((r) => r.action !== 'wait').map((r) => String(r.value || '…').replace(/\{(\w+)(\|[^}]*)?\}/g, (m, w) => {
+    return rows.filter((r) => r.action !== 'wait').map((r) => r.action === 'offers' ? 'Offer list' : String(r.value || '…').replace(/\{(\w+)(\|[^}]*)?\}/g, (m, w) => {
         const t = TOKENS.find((x) => x.word.toLowerCase() === w.toLowerCase());
         return t ? t.label : w;
     })).join('  →  ');
@@ -161,6 +164,11 @@ export const TEMPLATES = {
     ] },
     oneShot: { label: 'One code (operator recharge)', rows: [
         { action: 'dial', value: '*555*{number}*{amount}*{PIN}#', expect: '', final: true },
+    ] },
+    offers: { label: 'Offer list (Power Load)', rows: [
+        { action: 'dial', value: '*222*{number}*2#', expect: '', final: false },
+        { action: 'offers', value: '', expect: 'pin', final: false },
+        { action: 'reply', value: '{PIN}', expect: '', final: true },
     ] },
 };
 

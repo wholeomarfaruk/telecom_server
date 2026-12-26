@@ -115,6 +115,7 @@ class BalanceChecks
             'steps' => $fill($action->stepsFor($account->account_kind)),
             'rules' => $fill($action->allRules()),
             'timeout_seconds' => $action->timeout_seconds,
+            ...TransactionService::jobGuards(),
             'requires_pin' => $action->usesPin($account->account_kind),
         ], $msgId);
 

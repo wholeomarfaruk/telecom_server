@@ -69,6 +69,10 @@ class Pos extends Component
     public string $addSaveLabel = '';     // "1st meter", "Rasel er bKash"
     public string $addSaveRelation = 'self';
 
+    /** An offer picked in "Offers": {check, index, text, price, number, action}. */
+    #[Locked]
+    public ?array $addOffer = null;
+
     // PIN-protected action on one transaction
     public bool $actModal = false;
     public ?int $actId = null;
@@ -82,6 +86,7 @@ class Pos extends Component
     #[Locked]
     public ?int $actMatchedId = null;     // settle: the cash out whose number was said right
     public string $actAccountId = '';     // done by hand: which of our accounts did it
+    public string $actOption = '';        // send again: the option to press on the phone's list ('' = ask then)
     public string $actRunOn = '';         // send / send again: which SIM runs it ('' = Auto)
     public string $actTrx = '';           // done by hand: TrxID from the wallet app
     public string $actReference = '';     // send: the wallet's "Reference" (blank = script default, e.g. "1")
@@ -163,7 +168,7 @@ class Pos extends Component
         abort_unless(auth()->user()->can('transaction.create'), 403);
         $this->resetValidation();
         $this->reset(['addNumber', 'addContact', 'addAmount', 'addAccountType', 'addCustomerName', 'addNote', 'addPin', 'addCharged',
-            'addProfileId', 'addSaveNumber', 'addSaveLabel', 'addSaveRelation']);
+            'addProfileId', 'addSaveNumber', 'addSaveLabel', 'addSaveRelation', 'addOffer']);
         $this->addActionId = $actionId ? (string) $actionId : '';
         $this->addStep = $actionId ? 2 : 1;
         $this->addSendNow = auth()->user()->can('transaction.manage');
@@ -174,9 +179,39 @@ class Pos extends Component
         }
     }
 
+    /** "Offers" → one picked: the recharge with it filled in, up to the PIN. */
+    #[\Livewire\Attributes\On('offer-picked')]
+    public function pickOffer(int $check, int $index): void
+    {
+        $this->manage();
+        $row = \App\Models\OfferCheck::visible()->findOrFail($check);
+        $offer = $row->offers[$index] ?? null;
+        if (! $offer || ! $row->recharge_action_id) {
+            return;
+        }
+        $this->openAdd($row->recharge_action_id);
+        $this->addNumber = $row->customer_number;
+        // The typed amount is the price only when the operator listed offers for it; as our filter it says nothing.
+        $amount = $offer['price'] ?? ($row->askedByAmount() ? $row->amount : null);
+        $this->addAmount = $amount !== null ? \App\Models\Product::amountText($amount) : '';
+        $this->addOffer = ['check' => $row->id, 'index' => $index, 'text' => $offer['text'], 'price' => $offer['price'],
+            'number' => $row->customer_number, 'action' => $row->recharge_action_id];
+        $this->matchAddCustomer();
+        $this->addStep = $amount !== null ? 4 : 3;   // no price in its text: staff type it
+    }
+
+    public function dropOffer(): void
+    {
+        $this->addOffer = null;
+        $this->resetValidation();
+    }
+
     /** Step 1: tap a service tile → go to the number. */
     public function addPick(int $actionId): void
     {
+        if ($this->addOffer && $this->addOffer['action'] !== $actionId) {
+            $this->addOffer = null;
+        }
         $this->addActionId = (string) $actionId;
         $this->addAccountType = (string) \App\Models\ServiceAction::with('product')->find($actionId)?->product?->defaultAccountType();
         $this->resetValidation();
@@ -197,6 +232,10 @@ class Pos extends Component
     {
         $this->validate($this->addRules($step), [], ['addActionId' => 'service', 'addNumber' => 'number', 'addAmount' => 'amount']);
 
+        if ($step === 3 && isset($this->addOffer['price']) && abs((float) $this->addAmount - (float) $this->addOffer['price']) >= 0.01) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['addAmount' => 'The picked offer costs ৳' . \App\Models\Product::amountText($this->addOffer['price']) . '. Remove the offer to send another amount.']);
+        }
+
         // Number step: the service's own rules (exact length, contact number).
         $product = $step === 2 ? \App\Models\ServiceAction::with('product')->find((int) $this->addActionId)?->product : null;
         if (! $product) {
@@ -208,6 +247,9 @@ class Pos extends Component
             $errors['addNumber'] = TransactionService::numberError($product);
         } else {
             $this->addNumber = $clean;
+            if ($this->addOffer && $this->addOffer['number'] !== $clean) {
+                $errors['addNumber'] = "The picked offer is for {$this->addOffer['number']}. Remove the offer, or check offers for this number.";
+            }
         }
         if ($product->asksContact()) {
             $raw = trim($this->addContact);
@@ -459,7 +501,7 @@ class Pos extends Component
                 'account_type' => $this->addAccountType ?: null,
                 'customer_name' => $this->addCustomerName,
                 'note' => $this->addNote,
-                ], auth()->user(), 'admin');
+                ] + ($this->addOffer ? ['offer' => ['check' => $this->addOffer['check'], 'index' => $this->addOffer['index']]] : []), auth()->user(), 'admin');
 
                 if ($this->addSaveNumber && $profileId && ($profile = \App\Models\Profile::find($profileId))) {
                     $book->remember($profile, $product, $walletId, $this->addNumber, $this->addAccountType ?: null, $this->addSaveRelation, $this->addSaveLabel);
@@ -507,7 +549,7 @@ class Pos extends Component
         $this->reset(['actProfileId', 'customerSearch', 'customerAdding', 'newCustomerName', 'newCustomerPhone']);
 
         // Sending: the bill from the service's charge rules (staff can change it).
-        $this->reset(['actCharged', 'actAccountId', 'actTrx', 'actFee', 'actReference', 'actRunOn']);
+        $this->reset(['actCharged', 'actAccountId', 'actTrx', 'actFee', 'actReference', 'actRunOn', 'actOption']);
         $tx = Transaction::with(['product', 'action'])->visible()->find($id);
         if (in_array($type, ['send', 'done', 'fee'], true)) {
             $fee = $tx->fee !== null ? (float) $tx->fee : $tx->action?->expectedFee((float) $tx->amount);
@@ -647,7 +689,7 @@ class Pos extends Component
                 'paid' => $transactions->markPaid($tx, $user, $this->actPin),
                 'cancel' => $transactions->cancel($tx, $user, $this->actPin, $this->actNote),
                 'resolve' => $transactions->resolve($tx, $user, $this->actPin, $this->actStatus, $this->actNote),
-                'retry' => $transactions->retry($tx, $user, $this->actPin, $this->actRunOn),
+                'retry' => $transactions->retry($tx, $user, $this->actPin, $this->actRunOn, $this->actOption),
                 'verify' => $transactions->verifyCashOut($tx, $user, $this->actPin),
                 'fake' => $transactions->rejectCashOut($tx, $user, $this->actPin, $this->actNote),
             };
@@ -1169,6 +1211,8 @@ class Pos extends Component
                 ? ['shop' => $fundShop, 'available' => app(\App\Services\Shops\FundBook::class)->available($fundShop), 'low' => (float) config('shops.fund_low', 5000)]
                 : null,
             'tiles' => ServiceAction::tiles('pos'),
+            // Recharge tiles whose operator can show its offers; none: no Offers button.
+            'offerTiles' => auth()->user()->can('transaction.manage') ? \App\Services\Transactions\OfferChecks::tiles()->pluck('id')->all() : [],
             'add' => $this->addData(),
             'cashOuts' => $this->tabQuery('cashout')->with(['product', 'wallet', 'smsRule', 'phone:id,nickname'])->latest('id')->limit(30)->get(),
             'balances' => $this->balances(),

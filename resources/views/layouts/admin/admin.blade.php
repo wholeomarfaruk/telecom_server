@@ -147,6 +147,9 @@
         })
     </script>
     @livewire('admin.file.media-picker')
+    @can('transaction.manage')
+        @livewire('admin.transactions.ask-staff')
+    @endcan
     @livewireScripts
     <x-device-fingerprint-script />
 

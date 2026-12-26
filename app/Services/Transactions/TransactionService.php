@@ -14,6 +14,7 @@ use App\Models\TransactionEvent;
 use App\Models\User;
 use App\Services\Agents\AgentMessenger;
 use App\Services\Routing\ServiceRouter;
+use App\Support\UssdMenu;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
@@ -71,6 +72,10 @@ class TransactionService
             $data['contact_number'] = static::contactFor($action->product, (string) $profile->phone) ?? null;
         }
         $fields = array_merge($this->requestFields($action, $data, $channel), $this->customerFields($profile, $data));
+        // An offer picked from the operator's list (OfferChecks): staff only.
+        if (isset($data['offer']) && $channel !== 'customer') {
+            $fields['offer'] = app(OfferChecks::class)->forRequest((int) ($data['offer']['check'] ?? 0), (int) ($data['offer']['index'] ?? -1), $action, $fields['customer_number'], (float) $fields['amount']);
+        }
 
         return DB::transaction(function () use ($action, $fields, $channel, $by) {
             $tx = Transaction::create([
@@ -82,7 +87,7 @@ class TransactionService
                 'channel' => $channel,
                 'created_by' => $by?->id,
             ] + $fields);
-            $this->event($tx, null, Transaction::REQUESTED, $by, "Created from {$channel}");
+            $this->event($tx, null, Transaction::REQUESTED, $by, "Created from {$channel}" . ($tx->offer ? ' · offer: ' . $tx->offer['text'] : ''));
 
             return $tx;
         });
@@ -132,6 +137,10 @@ class TransactionService
             $fresh = Transaction::whereKey($tx->id)->lockForUpdate()->firstOrFail();
             if (! static::editable($fresh)) {
                 throw new TransactionException('A phone already has it — it can no longer be changed.');
+            }
+
+            if ($fresh->offer && ((int) $fields['service_action_id'] !== (int) $fresh->service_action_id || $fields['customer_number'] !== $fresh->customer_number || abs((float) $fields['amount'] - (float) $fresh->amount) >= 0.01)) {
+                throw new TransactionException('This is an offer for that number and price. Cancel it and check offers again.');
             }
 
             $changes = [];
@@ -341,6 +350,33 @@ class TransactionService
             return $tx;
         }
 
+        // One at a time per number and amount, or two staff sending at the same second both pass.
+        $key = 'job-twin:' . md5($tx->product_id . '|' . $tx->customer_number . '|' . static::amountText($tx->amount));
+        $lock = \Illuminate\Support\Facades\Cache::lock($key, 30);
+        if (! $lock->get()) {
+            return $tx;   // the next tick sends it
+        }
+        try {
+            return $this->dispatchLocked($tx);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    protected function dispatchLocked(Transaction $tx): Transaction
+    {
+        // The same number and amount is on a phone now: one after the other, or the operator
+        // refuses it as a repeat and nobody can tell which one the wallet's SMS is for.
+        if ($twin = $this->twinRunning($tx)) {
+            $reason = "Waiting: the same number and amount is still running ({$twin->reference})";
+            if ($tx->status_reason !== $reason) {
+                $this->event($tx, $tx->status, $tx->status, null, $reason);
+                $tx->update(['status_reason' => $reason]);
+            }
+
+            return $tx;
+        }
+
         $pick = $tx->product ? $this->router->pick($tx->product, (float) $tx->amount, $tx->operator, $tx->service_action_id, $tx->preferred_account_id, $tx->account_type, $tx->customer_number) : null;
         if (! $pick) {
             $reason = 'Waiting for a ready phone / SIM (connected, enough balance, limit left).';
@@ -359,6 +395,14 @@ class TransactionService
                 $this->event($tx, $tx->status, $tx->status, null, $reason);
             }
             $tx->update(['status_reason' => $reason]);
+
+            return $tx;
+        }
+
+        // A picked offer: the offer list's code runs instead of the plain recharge.
+        $offerAction = $tx->offer ? $tx->runAction() : null;
+        if ($tx->offer && ! $offerAction?->is_active) {
+            $tx->update(['status_reason' => 'The offer check of this operator is off or removed. Turn it on, or cancel this and recharge without the offer.']);
 
             return $tx;
         }
@@ -393,6 +437,11 @@ class TransactionService
             return $tx->refresh();
         }
 
+        // On the timeline before it goes out: the phone may answer "received" at once.
+        $this->event($tx, Transaction::PENDING, Transaction::PENDING, null, 'Job sent to phone', [
+            'phone' => $pick['phone']->nickname, 'slot' => $sim->slot, 'wallet' => $pick['wallet']->code, 'msg_id' => $msgId,
+        ]);
+
         $message = $this->messenger->send($pick['phone'], 'job.assign', [
             'transaction' => $tx->reference,
             'transaction_id' => $tx->id,
@@ -409,31 +458,133 @@ class TransactionService
             'requires_pin' => $action->usesPin($tx->account_type),
             'number' => $tx->customer_number,
             'amount' => (float) $tx->amount,
+            ...static::jobGuards(),
+            // An "ask_user" rule: how long the phone keeps the USSD open for staff's answer,
+            // and the answer they chose already (Send again).
+            'ask_seconds' => (int) config('agents.jobs.ask_seconds', 90),
+            'ask_reply' => $tx->ask_reply,
+            ...($offerAction ? OfferChecks::jobFor($tx, $offerAction) : []),
             // The PIN is NOT stored here — AgentMessenger adds it only to the broadcast.
         ], $msgId);
 
-        Transaction::whereKey($tx->id)->update([
+        Transaction::whereKey($tx->id)->where('status', Transaction::PENDING)->update([   // not over a quick "The phone got it"
             'status_reason' => $message->error ? 'Phone not reached yet — will retry delivery.' : 'Sent to ' . $pick['phone']->nickname . ' · SIM ' . $sim->slot,
-        ]);
-        $this->event($tx, Transaction::PENDING, Transaction::PENDING, null, 'Job sent to phone', [
-            'phone' => $pick['phone']->nickname, 'slot' => $sim->slot, 'wallet' => $pick['wallet']->code, 'msg_id' => $message->msg_id,
         ]);
 
         return $tx->refresh();
     }
 
+    /** How long the phone waits for a silent USSD, and that it must ask before it dials (startJob). */
+    public static function jobGuards(): array
+    {
+        return [
+            'step_wait_seconds' => (int) config('agents.jobs.step_wait_seconds', 25),
+            'final_wait_seconds' => (int) config('agents.jobs.final_wait_seconds', 45),
+            'confirm_start' => true,
+        ];
+    }
+
+    /** Surely not dialed yet: still on its way, or in the line of a phone that asks before it dials. */
+    public function notDialed(Transaction $tx): bool
+    {
+        if ($tx->job_tries > 0 || ! in_array($tx->status, [Transaction::PENDING, Transaction::PROCESSING], true)) {
+            return false;
+        }
+
+        // An older app never asks: with it, "not asked" says nothing.
+        return $tx->job_msg_id === null || Transaction::where('agent_device_id', $tx->agent_device_id)
+            ->where('job_tries', '>', 0)->where('created_at', '>=', now()->subDays(7))->exists();
+    }
+
+    protected function twinRunning(Transaction $tx): ?Transaction
+    {
+        return Transaction::where('kind', Transaction::KIND_REQUEST)->whereKeyNot($tx->id)
+            ->where('product_id', $tx->product_id)->where('customer_number', $tx->customer_number)->where('amount', $tx->amount)
+            ->where('created_at', '>=', now()->subDay())->whereNotNull('job_msg_id')
+            ->whereIn('status', [Transaction::PENDING, Transaction::PROCESSING, Transaction::WAITING])
+            ->orderBy('id')->first();
+    }
+
     // ── From the phone ──────────────────────────────────────────────────
 
-    /** The phone confirmed it got the job (app-received). */
+    /**
+     * "May I dial this now?" — asked by the phone right before every dial. No when the
+     * job isn't ours to run any more (sent again as another job, resolved, cancelled,
+     * confirmed by its SMS), is too old, or had its two tries. Asking twice for the
+     * same try (a lost answer) is fine: it hasn't dialed yet.
+     *
+     * @return array{go: bool, reason: ?string}|null null: no such job for this phone
+     */
+    public function startJob(AgentDevice $phone, string $msgId, int $attempt = 0): ?array
+    {
+        $no = fn (string $why) => ['go' => false, 'reason' => $why];
+        $job = AgentMessage::where('msg_id', $msgId)->where('agent_device_id', $phone->id)->where('type', 'job.assign')->first();
+        if (! $job) {
+            return null;
+        }
+        if ($check = \App\Models\BalanceCheck::where('msg_id', $msgId)->first()) {
+            return $check->status === \App\Models\BalanceCheck::PENDING ? ['go' => true, 'reason' => null] : $no('The balance check is over');
+        }
+
+        if ($offers = OfferChecks::find($phone, ['msg_id' => $msgId])) {
+            return app(OfferChecks::class)->mayDial($offers, $attempt);
+        }
+
+        return DB::transaction(function () use ($phone, $msgId, $attempt, $job, $no) {
+            $tx = Transaction::where('job_msg_id', $msgId)->where('agent_device_id', $phone->id)->lockForUpdate()->first();
+            if (! $tx) {
+                return $no('It was sent again or cancelled meanwhile');
+            }
+            if (! in_array($tx->status, [Transaction::PENDING, Transaction::PROCESSING, Transaction::REVIEW], true)) {
+                return $no('It is already ' . Transaction::statusLabel($tx->status));
+            }
+            if ($attempt > 1 || $attempt + 1 < $tx->job_tries) {
+                return $no('It was tried already');
+            }
+            if ($job->created_at->lt(now()->subSeconds((int) config('agents.jobs.max_running_seconds', 900)))) {
+                return $no('It waited too long, the customer may be gone');
+            }
+
+            $from = $tx->status;
+            $again = $tx->job_tries === $attempt + 1;
+            $tx->update([
+                'status' => Transaction::PROCESSING,
+                'processing_at' => $tx->processing_at ?? now(),
+                'job_started_at' => now(), 'job_tries' => $attempt + 1,
+                'job_asked_at' => null, 'job_alive_at' => now(),
+                'status_reason' => 'USSD action running on the phone',
+            ]);
+            if (! $again) {
+                $this->event($tx, $from, $tx->status, null, $attempt === 0 ? 'The phone dials now' : 'The phone dials again (second and last try)');
+            }
+
+            return ['go' => true, 'reason' => null];
+        });
+    }
+
+    /**
+     * The phone has the job: app-received, or anything later it says about it. Also when that
+     * came late and the request already went to Check as "not confirmed" (never processed yet).
+     */
     public function markProcessing(AgentMessage $jobMessage): void
     {
         $tx = Transaction::where('job_msg_id', $jobMessage->msg_id)->first();
-        if ($tx && $tx->status === Transaction::PENDING) {
-            $this->transition($tx, [Transaction::PENDING], Transaction::PROCESSING, null, 'Phone received the job', [
+        if (! $tx || ! static::notTakenYet($tx)) {
+            return;
+        }
+        try {
+            $this->transition($tx, [$tx->status], Transaction::PROCESSING, null, 'Phone received the job', [
                 'processing_at' => now(), 'job_asked_at' => null, 'job_alive_at' => null,
                 'status_reason' => 'The phone got it',
             ]);
+        } catch (TransactionException) {
+            // It moved on in the same moment (its result came).
         }
+    }
+
+    protected static function notTakenYet(Transaction $tx): bool
+    {
+        return $tx->status === Transaction::PENDING || ($tx->status === Transaction::REVIEW && $tx->processing_at === null);
     }
 
     /**
@@ -451,9 +602,22 @@ class TransactionService
                 fn ($q) => $q->where('reference', (string) ($data['transaction'] ?? '-')))
             ->first();
 
+        if (! $tx && ($offers = OfferChecks::find($phone, $data))) {
+            app(OfferChecks::class)->progress($offers, $data);
+
+            return null;
+        }
+
         $state = $data['state'] ?? null;
         if (! $tx || ! in_array($state, ['queued', 'running', 'done', 'unknown'], true)) {
             return $tx;
+        }
+
+        // It queues / runs the job, so it has it, even if its app-received got lost on the way.
+        // Only by the job's own id: a reference alone may mean an earlier try.
+        if ($state !== 'unknown' && $msgId && static::notTakenYet($tx)) {
+            $this->messenger->ack($phone, $msgId, 'status');
+            $tx->refresh();
         }
 
         // The phone has no such job (app reinstalled, data cleared …): staff check.
@@ -498,9 +662,86 @@ class TransactionService
         return $tx;
     }
 
+    /**
+     * "app-need-input" { msg_id, input_id, screen, seconds }: an "ask_user" rule fits
+     * the screen (an offer list instead of the recharge). The phone keeps the USSD
+     * open; the popup (Livewire AskStaff) asks staff. Sent again with the same
+     * input_id until it is answered, so a repeat changes nothing.
+     */
+    public function askStaff(AgentDevice $phone, array $data): ?Transaction
+    {
+        $msgId = $data['msg_id'] ?? null;
+        $askId = $data['input_id'] ?? null;
+        $screen = $data['screen'] ?? null;
+        if (! is_string($msgId) || ! is_string($askId) || $askId === '' || strlen($askId) > 64 || ! is_string($screen) || trim($screen) === '') {
+            return null;
+        }
+
+        return DB::transaction(function () use ($phone, $msgId, $askId, $screen, $data) {
+            $tx = Transaction::where('agent_device_id', $phone->id)->where('job_msg_id', $msgId)->lockForUpdate()->first();
+            if (! $tx || ! in_array($tx->status, [Transaction::PENDING, Transaction::PROCESSING, Transaction::REVIEW], true)) {
+                return $tx;
+            }
+            // The same question again. Lost connection may have put it in Check: it is alive.
+            if ($tx->ask_id === $askId && $tx->status === Transaction::PROCESSING) {
+                return $tx;
+            }
+
+            $from = $tx->status;
+            $new = $tx->ask_id !== $askId;
+            $tx->update([
+                'status' => Transaction::PROCESSING,
+                'processing_at' => $tx->processing_at ?? now(),
+                'job_asked_at' => null, 'job_alive_at' => now(),
+                'status_reason' => 'The phone shows a list: choose an option',
+            ] + ($new ? [
+                'ask_id' => $askId,
+                'ask_screen' => mb_substr($screen, 0, 2000),
+                'ask_until' => now()->addSeconds(max(10, min(300, (int) ($data['seconds'] ?? 90)))),
+                'ask_answer' => null,
+            ] : []));
+            $this->event($tx, $from, $tx->status, null, 'The phone shows a list and asks staff', ['response' => mb_substr($screen, 0, 2000)]);
+
+            return $tx;
+        });
+    }
+
+    /** Staff's answer to the phone's question; null = choose nothing, close the USSD. The first one counts. */
+    public function answerPhone(Transaction $tx, User $by, string $askId, ?string $value): Transaction
+    {
+        if ($value !== null && ($value = UssdMenu::clean($value)) === null) {
+            throw new TransactionException('Type the option\'s number.');
+        }
+
+        $tx = DB::transaction(function () use ($tx, $by, $askId, $value) {
+            $fresh = Transaction::whereKey($tx->id)->lockForUpdate()->firstOrFail();
+            if ($fresh->ask_id !== $askId || $fresh->status !== Transaction::PROCESSING || $fresh->ask_until?->isPast()) {
+                throw new TransactionException('Too late: the phone is not waiting any more. Use Send again and choose the option there.');
+            }
+            if ($fresh->ask_answer !== null) {
+                throw new TransactionException('Someone answered it already.');
+            }
+
+            $label = $value !== null ? (UssdMenu::options($fresh->ask_screen)[$value] ?? null) : null;
+            $fresh->update(['ask_answer' => (string) $value, 'status_reason' => $value === null ? 'Closing the USSD on the phone' : "Option {$value} sent to the phone"]);
+            $this->event($fresh, $fresh->status, $fresh->status, $by, $value === null
+                ? 'Chose nothing: the phone closes the USSD'
+                : "Chose option {$value}" . ($label ? ": {$label}" : ''));
+
+            return $fresh;
+        });
+
+        if ($phone = AgentDevice::find($tx->agent_device_id)) {
+            $this->messenger->send($phone, 'job.input', ['job_msg_id' => $tx->job_msg_id, 'input_id' => $askId, 'value' => $value]);
+        }
+
+        return $tx;
+    }
+
     /** The job could not be delivered (no app-received after retries). */
     public function deliveryFailed(AgentMessage $jobMessage): void
     {
+        app(OfferChecks::class)->deliveryFailed($jobMessage->msg_id);
         $tx = Transaction::where('job_msg_id', $jobMessage->msg_id)->first();
         if ($tx && $tx->status === Transaction::PENDING) {
             // The phone *might* have it — never send it to another SIM by itself.
@@ -521,11 +762,22 @@ class TransactionService
         if (app(BalanceChecks::class)->applyResult($data)) {
             return null;
         }
+        if ($offers = OfferChecks::find($phone, $data)) {
+            app(OfferChecks::class)->applyResult($offers, $data);
 
+            return null;
+        }
+
+        // By the job's own id: after Send again an older job's late answer must not end the new one.
+        $msgId = is_string($data['msg_id'] ?? null) ? $data['msg_id'] : null;
         $tx = Transaction::query()
             ->where('agent_device_id', $phone->id)
-            ->where(fn ($q) => $q->where('job_msg_id', (string) ($data['msg_id'] ?? '-'))->orWhere('reference', (string) ($data['transaction'] ?? '-')))
+            ->when($msgId, fn ($q) => $q->where('job_msg_id', $msgId),
+                fn ($q) => $q->where('reference', (string) ($data['transaction'] ?? '-')))
             ->first();
+        if (! $tx && $msgId) {
+            return $this->olderResult($phone, $msgId, $data);
+        }
 
         $status = match ($data['status'] ?? null) {
             'success', 'successful' => Transaction::SUCCESSFUL,
@@ -533,6 +785,13 @@ class TransactionService
             'waiting', 'pending', 'underprocess' => Transaction::WAITING,
             default => null,
         };
+
+        // It ended at a list nobody answered (older apps say it in the reason): no SMS will
+        // come, so not "waiting" but Check, where Send again can carry the option.
+        $unanswered = ! empty($data['asked']) || str_starts_with((string) ($data['reason'] ?? ''), 'Needs staff input');
+        if ($unanswered && $status === Transaction::WAITING) {
+            $status = Transaction::REVIEW;
+        }
 
         // Everything the phone said goes on the timeline, also a result that comes too late to count.
         $said = static::phoneSaid($data);
@@ -551,7 +810,11 @@ class TransactionService
             'response' => isset($data['response']) ? mb_substr((string) $data['response'], 0, 2000) : $tx->response,
             'status_reason' => isset($data['reason']) ? mb_substr((string) $data['reason'], 0, 250) : null,
             'processing_at' => $tx->processing_at ?? now(),
+            'job_started_at' => null,   // it reported: no longer running
         ];
+        if ($unanswered && filled($data['response'] ?? null)) {
+            $changes['ask_screen'] = mb_substr((string) $data['response'], 0, 2000);
+        }
         if (! empty($data['trx_id'])) {
             $changes['trx_id'] = mb_substr((string) $data['trx_id'], 0, 40);
         }
@@ -571,12 +834,14 @@ class TransactionService
         } elseif ($status === Transaction::SUCCESSFUL && $tx->fee === null && ($screenFee ?? $expectedFee)) {
             $changes['fee'] = $screenFee ?? $expectedFee;   // no balance: the screen's fee, else the one we know it takes
         }
-        if ($status !== Transaction::WAITING) {
+        if (! in_array($status, [Transaction::WAITING, Transaction::REVIEW], true)) {
             $changes['completed_at'] = now();
         }
 
         try {
-            return $this->transition($tx, [$tx->status], $status, null, 'Phone result: ' . $status, $changes, $said);
+            $note = $unanswered ? 'No option was chosen on the phone\'s list' : 'Phone result: ' . $status;
+
+            return $this->transition($tx, [$tx->status], $status, null, $note, $changes, $said);
         } catch (TransactionException) {
             // It moved on meanwhile (an SMS confirmed it): keep what the phone said anyway.
             $tx = $tx->fresh();
@@ -584,6 +849,75 @@ class TransactionService
 
             return $tx;
         }
+    }
+
+    /**
+     * The answer of an earlier try, after the request was sent again. It never ends the
+     * new try. When it says the money went, the new one is stopped if it can still be:
+     * marked successful, so the phone is refused when it asks to dial.
+     */
+    protected function olderResult(AgentDevice $phone, string $msgId, array $data): ?Transaction
+    {
+        $job = AgentMessage::where('msg_id', $msgId)->where('agent_device_id', $phone->id)->where('type', 'job.assign')->first();
+        $tx = $job ? Transaction::find($job->payload['transaction_id'] ?? 0) : null;
+        if (! $tx) {
+            return null;
+        }
+
+        // The phone sends a result again when our reply got lost: once is enough.
+        if ($tx->events()->where('created_at', '>=', $job->created_at)->get()->contains(fn ($e) => ($e->data['older_job'] ?? null) === $msgId)) {
+            return $tx;
+        }
+
+        $said = ['older_job' => $msgId] + static::phoneSaid($data);
+        if (! in_array($data['status'] ?? null, ['success', 'successful'], true)) {
+            $this->event($tx, $tx->status, $tx->status, null, 'An earlier try answered late: "' . mb_substr((string) ($data['status'] ?? '?'), 0, 20) . '"', $said);
+
+            return $tx;
+        }
+
+        $running = $tx->job_started_at !== null;
+        try {
+            if ($running) {
+                throw new TransactionException('running');
+            }
+            $tx = $this->transition($tx, [Transaction::PENDING, Transaction::PROCESSING, Transaction::WAITING, Transaction::REVIEW, Transaction::FAILED], Transaction::SUCCESSFUL, null, 'An earlier try had gone through', [
+                'response' => isset($data['response']) ? mb_substr((string) $data['response'], 0, 2000) : $tx->response,
+                'trx_id' => filled($data['trx_id'] ?? null) ? mb_substr((string) $data['trx_id'], 0, 40) : $tx->trx_id,
+                'status_reason' => null, 'completed_at' => now(),
+            ], $said);
+        } catch (TransactionException) {
+            $tx = $tx->fresh();
+            $this->event($tx, $tx->status, $tx->status, null, 'An earlier try had gone through too', $said);
+        }
+        $this->alertStaff("{$tx->reference} (৳" . static::amountText($tx->amount) . '): an earlier try had gone through after it was sent again. Check the wallet that it did not go twice.');
+
+        return $tx;
+    }
+
+    protected function alertStaff(string $message): void
+    {
+        try {
+            \App\Notifications\AdminAlert::toHoldersOf('transaction.manage', mb_substr($message, 0, 250), route('admin.transactions.pos'), 'warning');
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    /**
+     * The phone said "failed", then the wallet's SMS says it went. Back to Check with the
+     * SMS on it: staff may have told the customer already, so a person decides.
+     */
+    public function failedButPaid(Transaction $tx, array $parsed, int $phoneSmsId, string $body): Transaction
+    {
+        $tx = $this->transition($tx, [Transaction::FAILED], Transaction::REVIEW, null, 'The wallet SMS says it went', [
+            'trx_id' => $parsed['trx_id'] ?? $tx->trx_id,
+            'sms_body' => mb_substr($body, 0, 2000), 'phone_sms_id' => $phoneSmsId, 'completed_at' => null,
+            'status_reason' => 'It was marked failed, but the wallet SMS says the money went. Do not send again. Mark it successful, or failed if the SMS is not for this.',
+        ], ['sms' => mb_substr($body, 0, 2000), 'sms_id' => $phoneSmsId]);
+        $this->alertStaff("{$tx->reference} (৳" . static::amountText($tx->amount) . ') was marked failed, but the wallet SMS says it went. Check it, do not send it again.');
+
+        return $tx;
     }
 
     /**
@@ -1217,10 +1551,24 @@ class TransactionService
     }
 
     /** Send a "review" one again — staff checked the phone did NOT do it. */
-    /** @param  string|null  $runOn  which SIM runs it now: an account id, '' = Auto, null = keep as it is */
-    public function retry(Transaction $tx, User $by, ?string $pin, ?string $runOn = null): Transaction
+    /**
+     * @param  string|null  $runOn  which SIM runs it now: an account id, '' = Auto, null = keep as it is
+     * @param  string|null  $option  the option to press when the phone shows its list again; blank = ask then
+     */
+    public function retry(Transaction $tx, User $by, ?string $pin, ?string $runOn = null, ?string $option = null): Transaction
     {
         $this->pin->verify($by, $pin);
+        // Let to dial, and no answer yet (connection lost …): it may be typing the PIN right now.
+        $busyUntil = $tx->job_started_at?->copy()->addSeconds(($tx->runAction()?->timeout_seconds ?? 120) + 60);
+        if ($busyUntil?->isFuture()) {
+            throw new TransactionException('The phone may still be doing it. Wait ' . max(1, (int) ceil(now()->diffInSeconds($busyUntil))) . ' seconds, or until it reports.');
+        }
+        $reply = null;
+        if (filled($option)) {
+            $value = UssdMenu::clean($option) ?? throw new TransactionException('Type the option\'s number.');
+            // With its text: the phone looks for the same offer, wherever it stands in the list now.
+            $reply = ['value' => $value, 'label' => UssdMenu::options($tx->ask_screen)[$value] ?? null];
+        }
         if ($runOn !== null) {
             $tx = $this->chooseSim($tx, $runOn, $by);
         }
@@ -1230,7 +1578,12 @@ class TransactionService
         $tx = $this->fund()->guard($tx, $tx->isOwnTransfer() ? 0 : FundBook::need($tx), fn () => $this->transition($tx, [Transaction::REVIEW, Transaction::FAILED], Transaction::PENDING, $by, 'Sent again', [
             'job_msg_id' => null, 'agent_sim_service_id' => null, 'agent_device_id' => null, 'slot' => null,
             'response' => null, 'status_reason' => null, 'completed_at' => null, 'processing_at' => null,
-        ], array_filter(['previous_response' => $tx->response, 'previous_reason' => $tx->status_reason])));
+            'job_started_at' => null, 'job_tries' => 0,
+            'ask_id' => null, 'ask_until' => null, 'ask_answer' => null, 'ask_reply' => $reply,   // ask_screen stays for a next time
+        ], array_filter([
+            'previous_response' => $tx->response, 'previous_reason' => $tx->status_reason,
+            'option' => $reply ? trim($reply['value'] . '. ' . $reply['label'], ' .') : null,
+        ])));
 
         return $this->dispatch($tx);
     }
@@ -1276,7 +1629,7 @@ class TransactionService
         $reviewed = 0;
         Transaction::with('action')->where('status', Transaction::WAITING)->get()
             ->each(function (Transaction $tx) use (&$reviewed) {
-                $limit = ($tx->action?->timeout_seconds ?? 120) + 600;
+                $limit = ($tx->runAction()?->timeout_seconds ?? 120) + 600;
                 if (($tx->processing_at ?? $tx->sent_at)?->lt(now()->subSeconds($limit))) {
                     $this->toCheck($tx, 'No answer in time', 'No confirmation SMS came. Check the wallet, then mark successful / failed.');
                     $reviewed++;
@@ -1291,6 +1644,7 @@ class TransactionService
             });
 
         app(BalanceChecks::class)->expire();
+        app(OfferChecks::class)->expire();
 
         return [$dispatched, $reviewed];
     }
@@ -1319,7 +1673,7 @@ class TransactionService
 
         $due = $tx->job_alive_at
             ? $tx->job_alive_at->lt(now()->subSeconds((int) config('agents.jobs.recheck_seconds', 60)))
-            : $started->lt(now()->subSeconds(($tx->action?->timeout_seconds ?? 120) + 120));
+            : $started->lt(now()->subSeconds(($tx->runAction()?->timeout_seconds ?? 120) + 120));
         if (! $due) {
             return false;
         }

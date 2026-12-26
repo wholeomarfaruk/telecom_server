@@ -52,6 +52,7 @@ class Transaction extends Model
         'agent_sim_service_id', 'preferred_account_id', 'agent_device_id', 'slot', 'account_number', 'job_msg_id',
         'trx_id', 'balance_before', 'balance_after', 'commission', 'fee', 'fee_manual', 'manual', 'response', 'sms_body', 'proof_path', 'phone_sms_id', 'sms_rule_id', 'status_reason', 'flag_reason', 'verified_by', 'verified_at',
         'channel', 'created_by', 'sent_by', 'sent_at', 'processing_at', 'job_asked_at', 'job_alive_at', 'completed_at', 'settled_by', 'settled_at',
+        'job_started_at', 'job_tries', 'ask_id', 'ask_screen', 'ask_until', 'ask_answer', 'ask_reply', 'offer',
     ];
 
     protected static function booted(): void
@@ -98,6 +99,11 @@ class Transaction extends Model
             'processing_at' => 'datetime',
             'job_asked_at' => 'datetime',
             'job_alive_at' => 'datetime',
+            'job_started_at' => 'datetime',
+            'job_tries' => 'integer',
+            'ask_until' => 'datetime',
+            'offer' => 'array',
+            'ask_reply' => 'array',
             'completed_at' => 'datetime',
             'settled_at' => 'datetime',
         ];
@@ -394,6 +400,23 @@ class Transaction extends Model
     public function scopeVisible(Builder $q): Builder
     {
         return \App\Services\Shops\Shops::scopeVisible($q);
+    }
+
+    /** What the phone runs: the offer list's action when an offer was picked (OfferChecks), else its own. */
+    public function runAction(): ?ServiceAction
+    {
+        return $this->offer ? ServiceAction::find($this->offer['action_id'] ?? 0) : $this->action;
+    }
+
+    public function runUsesPin(): bool
+    {
+        return (bool) $this->runAction()?->usesPin($this->offer ? null : $this->account_type);
+    }
+
+    /** The phone stopped at a USSD list and still waits for staff to choose. */
+    public function scopeAskingStaff(Builder $q): Builder
+    {
+        return $q->where('status', self::PROCESSING)->whereNotNull('ask_id')->whereNull('ask_answer')->where('ask_until', '>', now());
     }
 
     /** The customer (Master profile). */

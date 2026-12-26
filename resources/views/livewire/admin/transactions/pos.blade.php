@@ -94,6 +94,12 @@
                 class="h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border text-sm font-medium {{ $hasPin ? 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50' : 'border-amber-300 bg-amber-50 text-amber-700' }}">
                 <i class="bx bx-key"></i> <span class="hidden sm:inline">{{ $hasPin ? 'PIN' : 'Set PIN' }}</span>
             </button>
+            @if ($offerTiles)
+                <button type="button" @click="$dispatch('open-offers')" title="See the operator's offers for a number"
+                    class="h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border border-gray-200 bg-white text-sm font-medium text-gray-600 hover:bg-gray-50">
+                    <i class="bx bx-purchase-tag"></i> Offers
+                </button>
+            @endif
             @can('transaction.create')
                 <button type="button" wire:click="openAdd" title="Add request (N)"
                     class="h-10 inline-flex items-center gap-1.5 px-4 rounded-xl text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm">
@@ -487,6 +493,10 @@
         </div>
     </div>
 
+    @can('transaction.manage')
+        <livewire:admin.transactions.offers />
+    @endcan
+
     {{-- ── Add request: step 1 service → 2 number → 3 amount → 4 confirm ── --}}
     <div x-cloak x-data="{ open: @entangle('addModal') }" x-show="open" x-transition class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
         @php
@@ -526,6 +536,14 @@
                         </span>
                         <span class="text-xs text-indigo-600">Change</span>
                     </button>
+                @endif
+
+                @if ($addStep > 1 && $addOffer)
+                    <div class="flex items-start gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2">
+                        <i class="bx bx-purchase-tag mt-0.5 text-indigo-600"></i>
+                        <p class="min-w-0 flex-1 break-words text-sm text-gray-800"><b>Offer:</b> {{ $addOffer['text'] }}</p>
+                        <button type="button" wire:click="dropOffer" class="shrink-0 text-xs text-gray-500 hover:text-red-600">Remove</button>
+                    </div>
                 @endif
 
                 @if ($addStep === 1)
@@ -632,6 +650,12 @@
                             </div>
                             @error('addAmount') <p class="text-sm text-red-500 mt-1">{{ $message }}</p> @enderror
                         </div>
+                        @if (! $addOffer && in_array((int) $addActionId, $offerTiles, true))
+                            <button type="button" @click="open = false; $dispatch('open-offers', { action: {{ (int) $addActionId }}, number: $wire.addNumber, amount: String($wire.addAmount ?? '') })"
+                                class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-100">
+                                <i class="bx bx-purchase-tag"></i> See offers for this number
+                            </button>
+                        @endif
                         @if ($addTile?->product?->quick_amounts)
                             <div class="flex gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none]">
                                 @foreach ($addTile->product->quickAmounts() as $q)
@@ -883,6 +907,25 @@
                             @if ($act->status_reason) <p class="text-gray-600">{{ $act->shownText($act->status_reason) }}</p> @endif
                         </div>
                         @include('livewire.admin.transactions.partials.guide-box', ['guide' => $act->guide()])
+                        @if ($act->ask_screen)
+                            @php $actOptions = \App\Support\UssdMenu::options($act->ask_screen); @endphp
+                            <div class="rounded-lg border border-gray-200 p-3 space-y-2">
+                                <p class="text-xs font-medium text-gray-700">The phone showed this list last time. Which option should it press? <span class="font-normal text-gray-400">(optional)</span></p>
+                                @if ($actOptions)
+                                    <div class="max-h-48 space-y-1 overflow-y-auto">
+                                        @foreach (['' => 'Ask me when the list comes'] + $actOptions as $number => $text)
+                                            <label class="flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
+                                                <input wire:model="actOption" type="radio" value="{{ $number }}" class="mt-0.5">
+                                                <span class="min-w-0 break-words">@if ($number !== '') <b>{{ $number }}.</b> @endif {{ $text }}</span>
+                                            </label>
+                                        @endforeach
+                                    </div>
+                                @else
+                                    <p class="max-h-40 overflow-y-auto whitespace-pre-line rounded bg-gray-50 p-2 text-xs text-gray-600">{{ $act->ask_screen }}</p>
+                                    <input wire:model="actOption" type="text" inputmode="numeric" maxlength="12" autocomplete="off" placeholder="Option number (blank = ask me)" class="{{ $input }}">
+                                @endif
+                            </div>
+                        @endif
                         <p class="text-xs text-gray-500">It goes to any ready phone / SIM, as a new job.</p>
                     @endif
                     @if ($actType === 'settle')
@@ -1094,7 +1137,7 @@
     </div>
 
     {{-- ── Details ── --}}
-    @include('livewire.admin.transactions.partials.detail', ['withActions' => true])
+    @include('livewire.admin.transactions.partials.detail', ['withActions' => true, 'live' => ! ($addModal || $actModal || $pinModal || $editModal || $miModal || $balModal || $numModal)])
 
     {{-- ── Action PIN ── --}}
     <div x-cloak x-data="{ open: @entangle('pinModal') }" x-show="open" x-transition class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">

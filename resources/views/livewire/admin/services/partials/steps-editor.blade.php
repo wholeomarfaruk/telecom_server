@@ -24,6 +24,7 @@
         <div x-show="help" x-cloak class="rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-600 space-y-1">
             <p><b>Dial</b>: the code the phone dials first, e.g. <span class="font-mono">*247#</span>. One code with everything in it works too: <span class="font-mono">*555*{number}*{amount}*{PIN}#</span>.</p>
             <p><b>Press</b>: what the phone types on each menu screen, e.g. <span class="font-mono">1</span>, or a chip: Number, Amount, PIN.</p>
+            <p><b>Offer list</b>: the screen shows numbered offers. In "Offers" on POS the phone reads all pages here; when one is picked it types that offer's number and goes on. Use it in an action with the code <span class="font-mono">check_offers</span> (or <span class="font-mono">check_offers_amount</span> when the code has {amount}).</p>
             <p><b>Screen should say</b> (optional): words the screen must show before this step, split by commas, e.g. <span class="font-mono">amount</span>. A different screen stops the job safely.</p>
             <p><b>Last step</b>: after this one the money may have gone (usually the PIN). The phone never tries again after it.</p>
             <p>The PIN is filled on the phone and never shown or saved anywhere.</p>
@@ -38,10 +39,11 @@
                         <select x-model="row.action" @change="push()" class="rounded-lg border border-gray-300 px-2 py-1.5 text-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500">
                             <option value="dial">Dial code</option>
                             <option value="reply">Press / type</option>
+                            <option value="offers">Offer list</option>
                             <option value="wait">Wait (seconds)</option>
                         </select>
                         <input x-model="row.value" @input.debounce.300ms="push()" type="text" autocomplete="off" spellcheck="false"
-                            :placeholder="row.action === 'dial' ? '*247#' : (row.action === 'wait' ? '3' : '1')"
+                            :placeholder="({ dial: '*247#', wait: '3', offers: 'Next page key: * or # (empty = as the screen says)' })[row.action] ?? '1'"
                             class="{{ $field }} font-mono min-w-0 flex-1">
                         <div class="flex shrink-0">
                             <button type="button" @click="move(i, -1)" :disabled="i === 0" class="w-7 h-7 rounded text-gray-400 hover:bg-gray-100 disabled:opacity-30" title="Up"><i class="bx bx-chevron-up"></i></button>
@@ -50,7 +52,7 @@
                         </div>
                     </div>
                     <div x-show="row.action !== 'wait'" class="flex flex-wrap items-center gap-1.5 pl-8">
-                        <template x-for="t in tokens.filter(t => ['number', 'amount', 'PIN', 'contact'].includes(t.word))" :key="t.word">
+                        <template x-for="t in row.action === 'offers' ? [] : tokens.filter(t => ['number', 'amount', 'PIN', 'contact'].includes(t.word))" :key="t.word">
                             <button type="button" @click="insert(i, t.word)" :title="t.hint"
                                 class="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100">
                                 + <span x-text="t.label"></span>
@@ -105,7 +107,7 @@
             <template x-for="p in textProblems" :key="p.line">
                 <p class="text-xs text-red-600"><i class="bx bx-error-circle"></i> <span x-text="p.message"></span></p>
             </template>
-            <p class="text-xs text-gray-400">One line a step: <span class="font-mono">dial</span> · <span class="font-mono">press</span> · <span class="font-mono">wait 3</span>.
+            <p class="text-xs text-gray-400">One line a step: <span class="font-mono">dial</span> · <span class="font-mono">press</span> · <span class="font-mono">offers</span> · <span class="font-mono">wait 3</span>.
                 After <span class="font-mono">&gt;</span>: words the screen should say. <span class="font-mono">!last</span> marks the last step.
                 Values: <span class="font-mono">{number} {amount} {PIN} {contact}</span>.</p>
         </div>
@@ -116,7 +118,7 @@
                 class="w-full rounded-lg border px-3 py-2 font-mono text-xs focus:ring-1"
                 :class="jsonProblem ? 'border-red-300 focus:border-red-400 focus:ring-red-300' : 'border-gray-300 focus:border-indigo-500 focus:ring-indigo-500'"></textarea>
             <p x-show="jsonProblem" class="text-xs text-red-600"><i class="bx bx-error-circle"></i> <span x-text="jsonProblem"></span></p>
-            <p class="text-xs text-gray-400">For developers: the list that is saved. action: dial · reply · wait — value — expect (regex) — final.</p>
+            <p class="text-xs text-gray-400">For developers: the list that is saved. action: dial · reply · offers · wait — value — expect (regex) — final.</p>
         </div>
 
         {{-- Not saved while something is wrong --}}

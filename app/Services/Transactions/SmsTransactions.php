@@ -306,9 +306,12 @@ class SmsTransactions
         // Refused as a repeat ("Possible duplicate request", "… within 3 minutes …"): this SMS is
         // most likely the earlier one's. A finished one that has no SMS yet takes it first, so the
         // same money is never counted twice; else it confirms this one (the same request sent again).
-        if ($match && $match->isDuplicateNotice()) {
+        // The same when this one was not dialed yet, or the finished one has this very TrxID. Else it is
+        // this one's: a wrong guess would leave a paid request waiting, and staff would send it again.
+        if ($match) {
             $done = $this->doneMatch($sms, $parsed, $rule, $wallets);
-            if ($done && $done->id !== $match->id) {
+            $sameTrx = $done && $done->trx_id !== null && strcasecmp($done->trx_id, (string) ($parsed['trx_id'] ?? '')) === 0;
+            if ($done && $done->id !== $match->id && ($sameTrx || $match->isDuplicateNotice() || $this->transactions->notDialed($match))) {
                 $this->transactions->attachSmsToDone($done, $parsed, $sms->id, $sms->body, $rule->id);
                 $this->transactions->addNote($match, "The wallet SMS went to the earlier one ({$done->reference}): this repeat still waits", [
                     'sms' => mb_substr($sms->body, 0, 2000), 'sms_id' => $sms->id,
@@ -326,7 +329,7 @@ class SmsTransactions
                 return 'confirmed';
             }
 
-            return 'no_match';
+            return $this->failedMatch($sms, $parsed, $rule, $wallets, $account) ? 'confirmed' : 'no_match';
         }
 
         // It pays one of our requests: its balance must add up too. The phone may
@@ -350,6 +353,37 @@ class SmsTransactions
             return 'confirmed';
         } catch (TransactionException) {
             return 'no_match';   // it moved on meanwhile
+        }
+    }
+
+    /** The phone said "failed", but this SMS says that very request went: back to Check. */
+    protected function failedMatch(PhoneSms $sms, array $parsed, SmsRule $rule, Collection $wallets, ?AgentSimService $account): bool
+    {
+        if (WalletSmsParser::numberFits($parsed, null) === null) {
+            return false;
+        }
+        $failed = Transaction::query()
+            ->where('kind', Transaction::KIND_REQUEST)->where('status', Transaction::FAILED)
+            ->whereNotNull('job_msg_id')->whereNull('phone_sms_id')
+            ->whereIn('service_id', $wallets->pluck('id'))
+            ->when($rule->product_id, fn ($q) => $q->where('product_id', $rule->product_id))
+            ->where('agent_device_id', $sms->agent_device_id)
+            ->where('amount', $parsed['amount'])
+            ->where('completed_at', '>=', now()->subHour())
+            ->get()->filter(fn (Transaction $t) => WalletSmsParser::numberFits($parsed, $t->customer_number) === true);
+        if ($failed->count() !== 1) {
+            return false;   // two alike: don't guess
+        }
+        if ($account && ($this->flagReason = $this->guard->smscProblem($account, $sms->smsc))) {
+            return false;
+        }
+
+        try {
+            $this->transactions->failedButPaid($failed->first(), $parsed, $sms->id, $sms->body);
+
+            return true;
+        } catch (TransactionException) {
+            return false;
         }
     }
 

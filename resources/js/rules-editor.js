@@ -18,8 +18,11 @@ export const THEN = [
     { key: 'retry', label: 'Try again later', hint: 'Once more, after these seconds. Never after the PIN.' },
     { key: 'reply', label: 'Type this', hint: 'Types it and goes on, e.g. a reference the screen asks for.' },
     { key: 'reply_option', label: 'Choose the menu line that says', hint: 'Finds the line with this text and presses its number.' },
-    { key: 'ask_user', label: 'Stop: staff must check', hint: 'Goes to Check, staff decide.' },
+    { key: 'ask_user', label: 'Ask staff (popup)', hint: 'The phone waits; staff choose an option in a popup. No answer: Check.' },
 ];
+
+/** Lines 1 and 2 of a numbered list, and no "success" (same as LibrarySeeder::OFFER_LIST). */
+const OFFER_LIST = String.raw`(?is)^(?!.*success)(.*\n)?\s*1\s*[.):-]\s*\S.*\n\s*2\s*[.):-]\s*\S`;
 
 export const ISSUE_TEMPLATES = [
     { label: 'Wrong PIN', words: 'wrong pin, incorrect pin, invalid pin', then: 'abort', value: '' },
@@ -29,6 +32,7 @@ export const ISSUE_TEMPLATES = [
     { label: 'Network trouble', words: 'connection problem, invalid mmi', then: 'retry', value: '5' },
     { label: 'Same request again', words: 'duplicate, within # min, try after # min, try again after # min', then: 'wait_always', value: '' },
     { label: 'Being processed', words: 'under process, sent for processing', then: 'wait', value: '' },
+    { label: 'Offer list (ask staff)', pattern: OFFER_LIST, then: 'ask_user', value: '' },
     { label: 'Asks a reference', words: 'reference', then: 'reply', value: '{reference|1}' },
 ];
 
@@ -126,7 +130,7 @@ export function issueRules(entangled) {
             // An untouched empty row is used first.
             const last = this.rows[this.rows.length - 1];
             if (last && !last.asPattern && last.words.trim() === '' && !last.orig) this.rows.pop();
-            this.rows.push({ asPattern: false, words: template?.words ?? '', pattern: '', orig: null, then: template?.then ?? 'abort', value: template?.value ?? '', extra: {} });
+            this.rows.push({ asPattern: !!template?.pattern, words: template?.words ?? '', pattern: template?.pattern ?? '', orig: null, then: template?.then ?? 'abort', value: template?.value ?? '', extra: {} });
             this.push();
         },
         remove(i) { this.rows.splice(i, 1); this.push(); },

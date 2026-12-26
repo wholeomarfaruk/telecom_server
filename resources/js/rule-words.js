@@ -23,8 +23,8 @@ function phraseToRegex(phrase, gap) {
 
 /** Compiled for a live try in the browser; null when it can't be read here. */
 export function compile(pattern) {
-    const flags = /^\(\?i\)/.test(pattern) ? 'i' : '';
-    const body = String(pattern).replace(/^\(\?i\)/, '');
+    const flags = /^\(\?([is]+)\)/.exec(pattern)?.[1] ?? '';
+    const body = String(pattern).replace(/^\(\?[is]+\)/, '');
     for (const f of [flags + 'u', flags]) {
         try { return new RegExp(body, f); } catch { /* next */ }
     }

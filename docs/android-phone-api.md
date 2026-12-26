@@ -444,7 +444,7 @@ What each SIM may do, and how. Cache it and re-fetch after approval or when told
 }
 ```
 
-- `steps[].action`: `dial` | `reply` | `wait`. `expect` is a regex the next screen must
+- `steps[].action`: `dial` | `reply` | `wait` | `offers` (see *Offer lists* below). `expect` is a regex the next screen must
   match. Regexes are written Java-style (`(?i)` = case-insensitive).
 - `rules[].action`: `reply` | `reply_option` | `ask_user` | `abort` | `retry` | `wait`
 - **How rules run:** on every USSD screen, check `rules` in order first. The first rule whose
@@ -462,12 +462,17 @@ What each SIM may do, and how. Cache it and re-fetch after approval or when told
   after the PIN (then the result is `waiting`); a job that still hits it on its last try before the
   PIN ends `failed` (nothing was sent). Example:
   `{ "match": "(?i)connection\\s*problem|invalid\\s*mmi", "action": "retry", "value": "5" }`.
+- `ask_user`: keep the USSD open and ask staff which option to type, see *Ask staff* below.
 - Placeholders such as `{{msisdn}}`, `{{amount}}`, `{{type}}`, `{{reference}}` and `{{PIN}}` are filled from the job.
   `{{name|default}}` uses the default when the job has no value (`{{reference|1}}` → staff's reference, else `1`).
   **Never log the `{{PIN}}` step's input.**
 - `type_scripts` (may be empty `{}`): its own `steps` for a customer type, e.g.
   `{ "postpaid": [ … ] }`. Other types run `steps`. For reference only: a job always carries the
   script to run.
+- **A silent USSD:** no new screen for `step_wait_seconds` (before the PIN, default 25) or
+  `final_wait_seconds` (after it, default 45): cancel the dialog, make sure it is gone for a few
+  seconds (a late answer must not be read as the next job's), and run the next job. Before the PIN
+  the job goes back in the line like `retry`, once. After the PIN never: result `waiting`.
 - `requires_pin` is true when "Uses PIN" is on or a step types `{{PIN}}`.
 
 ---
@@ -514,7 +519,7 @@ Every message has the same envelope (the Pusher `data` field is a JSON string):
 }
 ```
 
-Types: `ping` (test), `job.assign`, `job.status`, `phone.pause`, `sms.send`. Next phase: `job.input`,
+Types: `ping` (test), `job.assign`, `job.status`, `job.input`, `phone.pause`, `sms.send`. Next phase:
 `job.cancel`, `config.update`.
 
 ### Run a job: `job.assign`
@@ -543,12 +548,18 @@ chose this phone and SIM because it is connected and the wallet account has enou
 - `pin` comes only when `requires_pin` is true.
 - `pin` is sent only in this message. The server never stores it in its logs. **Never log it on the phone.**
 
-1. Answer `app-received` straight away. The server then shows it as **processing**.
+1. Answer `app-received` straight away. The server then shows it as **processing**. (An
+   `app-job-status` `queued` / `running` / `done` counts as received too, if that answer got lost.)
 2. Put it in the phone's **job line** and run jobs **one at a time** (a phone runs one USSD
    session at a time, whatever the SIM). Tell the server where it is with `app-job-status`
    (below): `queued` with its `position` when it waits, `running` when it starts. POS shows it
    ("Waiting in the phone's line (#2)", "USSD action running on the phone").
-3. Run the USSD on SIM `slot`.
+3. Right before **every** dial ask the server (when the job has `"confirm_start": true`):
+   `POST /api/phone/job-start` with `{ "msg_id": "…", "attempt": 0 }` (`1` for its second try) →
+   `{ "ok": true, "go": true }` or `{ "ok": true, "go": false, "reason": "…" }`. No, 404, or no answer:
+   **don't dial**; report `failed` with the reason `Not dialed: …`. This is what keeps an old copy of a
+   job, sent again on another phone or already paid, from sending the money twice.
+   Then run the USSD on SIM `slot`. No other USSD window may be open when you dial.
 4. Report the result:
 
 ```json
@@ -615,6 +626,73 @@ Answer `app-received` as always, then `app-job-status` for `job_msg_id` within *
 - In all, after **15 minutes** from `app-received` without a result it goes to **Check** anyway.
   A result that comes later still completes it.
 
+### Late and repeated results
+
+A result counts only for the job whose `msg_id` it carries. After Send again the request has a new
+`msg_id`: an earlier try's late `failed` is only noted; its late `successful` completes the request
+(and the new try is refused at `job-start`) and staff are alerted. Send again is refused while a
+dialed job may still be running (its timeout + 60 s, or until it reports). A second request for the
+same number and amount waits until the first one has ended.
+
+### Ask staff: `app-need-input` and `job.input`
+
+An `ask_user` rule fits the screen: the operator shows a list (offers for this amount) instead of
+recharging. `job.assign` carries two fields for it:
+
+- `ask_seconds` (e.g. 90): how long to keep the USSD open for the answer. Missing (a balance
+  check): don't ask, end the job.
+- `ask_reply`: `null`, or `{ "value": "2", "label": "TK49: 70MIN, 2Days" }` when staff chose already
+  at Send again. Use it once, without asking: with a `label`, type the number of the line that has
+  this text **now** (the list may have another order); no such line → ask. Without a label type `value`.
+
+Otherwise ask, and leave the dialog open:
+
+```json
+{"event":"app-need-input","channel":"private-phone.4","data":{
+  "msg_id":"<the job.assign msg_id>", "input_id":"<a new UUID>",
+  "screen":"1. TK49: 70MIN, 2Days\n2. TK49: 65MIN, 2Days", "seconds": 90 }}
+```
+
+Send it again every 10 s with the **same input_id** until the answer comes (the server ignores
+repeats). HTTP fallback: `POST /api/phone/job-input` with the same `data`. Staff get a popup on
+whatever admin page they are on; the first answer comes back:
+
+```json
+{ "msg_id": "…", "type": "job.input", "data": { "job_msg_id": "…", "input_id": "…", "value": "2" } }
+```
+
+Answer `app-received`, type `value`, press Send and go on (same step, like `reply`). `value` `null`:
+staff chose nothing, close the dialog. The time asked does not count in `timeout_seconds`.
+
+No answer in time, `null`, or the operator closed the list: close the dialog and send
+`app-job-result` with `"asked": true`, the list as `response`, and `waiting` after the PIN /
+`failed` before it. With `asked`, `waiting` goes straight to **Check** (no SMS will come); Send
+again there offers the list's options.
+
+### Offer lists: the `offers` step
+
+An operator's offers for a number (GP Power Load …): numbered lines, often over several pages
+("* Next", "Next Page #", "99. More"). The step stands where the list comes; its `value` is the key
+for the next page when the screens don't say it (usually empty). `job.assign` says what to do there:
+
+- `"offers": { "mode": "collect", "max_pages": 12 }` with `"transaction": null, "purpose": "offers"`:
+  an **offer check**, nothing is bought. Read the page, type the next page key, and so on until there
+  is no key, no offer, a page comes again, or `max_pages`. Close the USSD and send `app-job-result`:
+  `{ "msg_id": "…", "status": "successful", "pages": ["1. …\n2. …\n* Next", "3. …"] }` (each page whole, at
+  most 2000 characters; `reason` when it ended early). No list at all: `failed` with the screen as
+  `response`. Before the dial ask `job-start` as usual; the job never goes past this step.
+- `"offers": { "mode": "pick", "max_pages": 12, "value": "2", "text": "5GB 30D TK199" }` in a request's
+  job: staff picked this one. Turn the pages the same way until an offer has exactly this `text`
+  (it may have another number now; `value` is only preferred among equal ones), type its number and go
+  on with the next step. Not found: `failed`, nothing was sent. **Never** type `value` without the text.
+  From typing the offer until the screen its `expect` describes (the PIN question), count it as sent:
+  some operators may sell at once. An unclear end there is `waiting`, never `failed`.
+- No `offers`: ask staff at the list, like `ask_user` (they may choose the next page key too).
+
+`ask_user` rules are not used on this step's screens; all other rules are. How a page is read (two-line
+offers, "Next" / "Main menu" / "Reply with …" lines left out) must be the same in the app
+(`UssdOffers.kt`) and here (`App\Support\UssdMenu`), as the offer is found by its text.
+
 ### Paused by an admin: `phone.pause`
 
 ```json
@@ -677,6 +755,5 @@ The admin panel shows it as **From app**. The next phase defines `app-job-result
 
 ## Not built yet (next phase)
 
-- `app-need-input` / `job.input` (ask staff when the USSD shows an unexpected menu)
 - SMS forwarding
 - End-to-end PIN encryption with the phone's `public_key`

@@ -11,7 +11,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * One thing a service can do (recharge, send money, balance…) and how the app
  * performs it: the USSD code, the step script and issue-handling rules.
  *
- * steps: [{ "action": "dial|reply|wait", "value": "*247#", "expect": "regex", "final": bool }, …]
+ * steps: [{ "action": "dial|reply|wait|offers", "value": "*247#", "expect": "regex", "final": bool }, …]
+ *        "offers": a list over one or more pages; value = the key for the next page (empty: as the screen says)
  * script_id: a library script (UssdScript) to run instead of steps.
  * type_scripts: { "postpaid": 5 } — a library script for a customer type (the service's
  *        input: prepaid / postpaid / personal / agent); other types run the usual script.
@@ -21,7 +22,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class ServiceAction extends Model
 {
-    public const STEP_ACTIONS = ['dial', 'reply', 'wait'];
+    public const STEP_ACTIONS = ['dial', 'reply', 'wait', 'offers'];
     public const RULE_ACTIONS = ['reply', 'reply_option', 'ask_user', 'abort', 'retry', 'wait'];
 
     protected $fillable = [

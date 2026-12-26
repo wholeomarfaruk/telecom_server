@@ -17,6 +17,9 @@ use Illuminate\Database\Seeder;
  */
 class LibrarySeeder extends Seeder
 {
+    /** At least lines 1 and 2 of a numbered list, and no "success". Same as in the 2026_12_26_000005 migration. */
+    public const OFFER_LIST = '(?is)^(?!.*success)(.*\n)?\s*1\s*[.):-]\s*\S.*\n\s*2\s*[.):-]\s*\S';
+
     public function run(): void
     {
         $scripts = [
@@ -69,6 +72,17 @@ class LibrarySeeder extends Seeder
             ])->map(fn ($s) => ['name' => $s[0], 'note' => $s[2], 'steps' => [
                 ['action' => 'dial', 'value' => $s[1], 'final' => true],
             ]])->all(),
+            // Offer check (OfferChecks): POS → Offers. The code is from public blogs, not from our own phone:
+            // look at it once on a real one. The other operators' codes aren't known, so none are guessed here.
+            [
+                'name' => 'GP offers (Power Load)',
+                'note' => 'NOT CHECKED on our phone yet: dial *222*customer number*2# on the GP retailer SIM first. Link it to an action with the code "check_offers" on the Grameenphone wallet. It reads all pages; a picked offer is typed, then the PIN if the next screen asks for it.',
+                'steps' => [
+                    ['action' => 'dial', 'value' => '*222*{{msisdn}}*2#'],
+                    ['action' => 'offers', 'value' => '', 'expect' => '(?i)pin'],
+                    ['action' => 'reply', 'value' => '{{PIN}}', 'final' => true],
+                ],
+            ],
         ];
 
         // "Connection problem or invalid MMI code": wait 5 seconds and dial again (once only; then failed, staff check and Send again).
@@ -149,6 +163,8 @@ class LibrarySeeder extends Seeder
                     ['match' => '(?i)service\s*is\s*currently\s*unavailable', 'action' => 'abort'],
                     // A GP offer screen instead of the answer: no verdict.
                     ['match' => '(?i)special\s*offer\s*jante', 'action' => 'wait'],
+                    // A numbered list instead of the answer (offers for this amount): staff choose in the popup.
+                    ['match' => self::OFFER_LIST, 'action' => 'ask_user'],
                 ],
             ],
             [
@@ -165,6 +181,8 @@ class LibrarySeeder extends Seeder
                     // Amount equals a pack price: Robi lists packs ("1. TK49: 70MIN, 2Days") — staff decide.
                     ['match' => '(?i)TK\d+\s*[-:]\s*\d+\s*MIN', 'action' => 'ask_user'],
                     ['match' => '(?i)offer\s*dekhte\s*dial', 'action' => 'wait'],
+                    // A numbered list instead of the answer (offers for this amount): staff choose in the popup.
+                    ['match' => self::OFFER_LIST, 'action' => 'ask_user'],
                 ],
             ],
             [
@@ -176,6 +194,8 @@ class LibrarySeeder extends Seeder
                     ['match' => '(?i)un-?supported\s*network|not\s*valid\.?\s*please\s*check', 'action' => 'abort'],
                     ['match' => '(?i)cannot\s*be\s*processed\s*at\s*this\s*time|try\s*again\s*later', 'action' => 'abort'],
                     ['match' => '(?i)insufficient|(wrong|incorrect|invalid)\s*pin', 'action' => 'abort'],
+                    // A numbered list instead of the answer (offers for this amount): staff choose in the popup.
+                    ['match' => self::OFFER_LIST, 'action' => 'ask_user'],
                 ],
             ],
         ];
