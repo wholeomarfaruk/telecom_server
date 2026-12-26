@@ -195,7 +195,7 @@
                                     <p class="text-sm font-semibold text-gray-900 truncate">{{ $threadInfo['sender'] }}</p>
                                     <p class="text-xs text-gray-400 truncate flex items-center gap-1.5">
                                         @include('livewire.admin.agents.partials.sms-receiver', ['receiver' => $threadInfo['msisdn']])
-                                        <a href="{{ route('admin.agents.show', $threadInfo['phoneId']) }}" class="hover:text-indigo-600">{{ $threadInfo['phone'] }}</a>{{ $threadInfo['slot'] ? ' · SIM ' . $threadInfo['slot'] : '' }}
+                                        @if ($threadInfo['phoneExists'])<a href="{{ route('admin.agents.show', $threadInfo['phoneId']) }}" class="hover:text-indigo-600">{{ $threadInfo['phone'] }}</a>@else{{ $threadInfo['phone'] }} (deleted)@endif{{ $threadInfo['slot'] ? ' · SIM ' . $threadInfo['slot'] : '' }}
                                     </p>
                                 </div>
                             </div>

@@ -5,13 +5,19 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
  * Gate 2: an approved app device registered to handle actions (USSD jobs,
  * WebSocket channel). Managed by App\Services\Agents\AgentRegistrationService.
+ *
+ * A deleted one (AgentRegistrationService::delete) is also disabled, so nothing runs on it. It is
+ * out of every list; its SIMs, SMS and transactions still reach it (their relations use withTrashed).
  */
 class AgentDevice extends Model
 {
+    use SoftDeletes;
+
     public const PENDING = 'pending';
     public const APPROVED = 'approved';
     public const REJECTED = 'rejected';

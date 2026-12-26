@@ -32,7 +32,7 @@ class AgentMessage extends Model
 
     public function agentDevice(): BelongsTo
     {
-        return $this->belongsTo(AgentDevice::class);
+        return $this->belongsTo(AgentDevice::class)->withTrashed();   // a deleted phone's history too
     }
 
     /** Plain words for the admin panel. */

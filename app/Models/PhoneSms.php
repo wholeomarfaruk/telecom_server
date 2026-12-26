@@ -27,7 +27,7 @@ class PhoneSms extends Model
 
     public function agentDevice(): BelongsTo
     {
-        return $this->belongsTo(AgentDevice::class);
+        return $this->belongsTo(AgentDevice::class)->withTrashed();   // a deleted phone's history too
     }
 
     /** The rule that understood it (null = no rule matched / not a wallet SMS). */

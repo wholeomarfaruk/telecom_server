@@ -50,6 +50,7 @@
                 <option value="disabled">Disabled</option>
                 <option value="online">Online now</option>
                 <option value="alerts">SIM alerts</option>
+                <option value="deleted">Deleted</option>
             </select>
         </div>
 
@@ -69,7 +70,7 @@
                     @forelse ($agents as $agent)
                         <tr wire:key="agent-{{ $agent->id }}" class="hover:bg-gray-50/50 transition align-top">
                             <td class="px-5 py-3">
-                                <a href="{{ route('admin.agents.show', $agent) }}" class="flex items-center gap-3 group">
+                                <a @unless ($agent->trashed()) href="{{ route('admin.agents.show', $agent) }}" @endunless class="flex items-center gap-3 group">
                                     <span class="w-9 h-9 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
                                         <i class="bx bx-mobile-alt text-lg"></i>
                                     </span>
@@ -101,17 +102,27 @@
                                 <span class="block text-xs text-gray-400 mt-1">Last seen {{ $agent->last_seen_at?->diffForHumans() ?? 'never' }}</span>
                             </td>
                             <td class="px-5 py-3">
-                                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium {{ $agent->statusColor() }}">{{ ucfirst($agent->status) }}</span>
+                                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium {{ $agent->statusColor() }}">{{ $agent->trashed() ? 'Deleted' : ucfirst($agent->status) }}</span>
                                 @if ($agent->jobsPaused())
                                     <span class="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700"><i class="bx bx-pause-circle"></i> Jobs paused</span>
                                     <span class="block text-xs text-gray-400 mt-1">{{ $agent->jobs_paused_by ? 'by ' . ($agent->jobsPausedBy?->name ?? 'an admin') : 'from the phone' }} · {{ $agent->jobs_paused_at->diffForHumans() }}</span>
                                 @endif
-                                @if ($agent->status_note)
+                                @if ($agent->trashed())
+                                    <span class="block text-xs text-gray-400 mt-1">{{ $agent->deleted_at->diffForHumans() }}</span>
+                                @elseif ($agent->status_note)
                                     <span class="block text-xs text-gray-400 mt-1 italic">{{ $agent->status_note }}</span>
                                 @endif
                             </td>
                             <td class="px-5 py-3">
                                 <div class="flex items-center justify-end gap-1.5">
+                                    @if ($agent->trashed())
+                                        @can('agent.manage')
+                                            <button type="button" wire:click="restore({{ $agent->id }})"
+                                                class="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 rounded-lg hover:bg-indigo-100 transition">
+                                                <i class="bx bx-undo"></i> Restore
+                                            </button>
+                                        @endcan
+                                    @else
                                     @can('agent.manage')
                                         @if ($agent->status !== 'approved')
                                             <button type="button" wire:click="approve({{ $agent->id }})"
@@ -144,6 +155,15 @@
                                         class="w-8 h-8 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-indigo-50 hover:text-indigo-600 transition">
                                         <i class="bx bx-cog text-lg"></i>
                                     </a>
+                                    @can('agent.manage')
+                                        <button type="button" title="Delete phone"
+                                            @click="Swal.fire({ title: @js('Delete ' . $agent->nickname . '?'), text: @js(\App\Livewire\Admin\Agents\AgentList::deleteWarning($agent)), icon: 'warning', showCancelButton: true, confirmButtonColor: '#ef4444', confirmButtonText: 'Delete' })
+                                                .then(r => { if (r.isConfirmed) $wire.delete({{ $agent->id }}) })"
+                                            class="w-8 h-8 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-red-50 hover:text-red-500 transition">
+                                            <i class="bx bx-trash text-lg"></i>
+                                        </button>
+                                    @endcan
+                                    @endif
                                 </div>
                             </td>
                         </tr>
@@ -151,7 +171,7 @@
                         <tr>
                             <td colspan="6" class="px-5 py-16 text-center">
                                 <i class="bx bx-mobile-vibration text-4xl text-gray-300"></i>
-                                <p class="text-sm font-semibold text-gray-700 mt-2">No phones yet</p>
+                                <p class="text-sm font-semibold text-gray-700 mt-2">{{ $status === 'deleted' ? 'No deleted phones' : 'No phones yet' }}</p>
                                 <p class="text-xs text-gray-400 mt-0.5">A phone appears here after it signs in to the app (approved device) and is registered for services.</p>
                             </td>
                         </tr>

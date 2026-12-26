@@ -4,10 +4,13 @@ namespace App\Services\Agents;
 
 use App\Models\AgentDevice;
 use App\Models\AgentSim;
+use App\Models\AgentSimService;
 use App\Models\Device;
+use App\Models\Transaction;
 use App\Models\User;
 use App\Notifications\AdminAlert;
 use Illuminate\Support\Facades\DB;
+use Laravel\Sanctum\PersonalAccessToken;
 use Throwable;
 
 /**
@@ -30,8 +33,11 @@ class AgentRegistrationService
     public function register(Device $device, User $user, array $data): AgentDevice
     {
         $agent = DB::transaction(function () use ($device, $user, $data) {
-            $agent = AgentDevice::firstOrNew(['device_id' => $device->id]);
-            $isNew = ! $agent->exists;
+            // A deleted phone that signs in and registers again asks again, like a new one.
+            $agent = AgentDevice::withTrashed()->firstOrNew(['device_id' => $device->id]);
+            $deletedAt = $agent->deleted_at;
+            $isNew = ! $agent->exists || $deletedAt !== null;
+            $agent->deleted_at = null;
 
             $agent->fill([
                 'nickname' => trim($data['nickname']),
@@ -42,9 +48,14 @@ class AgentRegistrationService
             // Paired by QR as a service phone: the admin approved it then, not twice.
             $paired = $isNew ? app(PhonePairingService::class)->approvedServicePairing($device, $user) : null;
 
+            if ($paired && $deletedAt && ! $paired->decided_at?->gt($deletedAt)) {
+                $paired = null;   // that QR was approved before the phone was deleted
+            }
+
             if ($isNew) {
                 $agent->status = $paired ? AgentDevice::APPROVED : AgentDevice::PENDING;
                 $agent->user_id = $user->id;
+                $agent->status_note = null;
                 if ($paired) {
                     $agent->decided_by = $paired->decided_by;
                     $agent->decided_at = now();
@@ -217,6 +228,43 @@ class AgentRegistrationService
     public function disable(AgentDevice $agent, User $admin, ?string $note = null): void
     {
         $this->decide($agent, AgentDevice::DISABLED, $admin, $note);
+    }
+
+    /**
+     * A phone nobody will use again: out of every list, signed out of the app, its wallets
+     * marked removed (PINs dropped). SMS, transactions and balance checks stay. If the app
+     * signs in and registers again it asks for approval again.
+     *
+     * @throws \DomainException while a job is on it
+     */
+    public function delete(AgentDevice $agent, User $admin): void
+    {
+        DB::transaction(function () use ($agent, $admin) {
+            $busy = Transaction::where('agent_device_id', $agent->id)
+                ->where(fn ($q) => $q->whereIn('status', [Transaction::PROCESSING, Transaction::WAITING])
+                    ->orWhere(fn ($p) => $p->where('status', Transaction::PENDING)->whereNotNull('job_msg_id')))
+                ->count();
+            if ($busy > 0) {
+                throw new \DomainException("{$busy} request(s) are still running on \"{$agent->nickname}\". Finish or Resolve them on the POS first.");
+            }
+
+            $this->decide($agent, AgentDevice::DISABLED, $admin, 'Deleted');
+            AgentSimService::whereIn('agent_sim_id', $agent->sims()->select('id'))->get()
+                ->each(fn (AgentSimService $wallet) => $wallet->markRemoved($admin));
+            PersonalAccessToken::where('device_id', $agent->device_id)->delete();
+            $agent->delete();
+
+            activity('agents')->causedBy($admin)->performedOn($agent)->event('deleted')->log("Deleted phone \"{$agent->nickname}\" (history kept)");
+        });
+    }
+
+    /** Back in the list, disabled: the admin approves it and adds its wallets back. */
+    public function restore(AgentDevice $agent, User $admin): void
+    {
+        $agent->restore();
+        $agent->update(['status_note' => null]);
+
+        activity('agents')->causedBy($admin)->performedOn($agent)->event('restored')->log("Restored phone \"{$agent->nickname}\"");
     }
 
     protected function decide(AgentDevice $agent, string $status, User $admin, ?string $note): void

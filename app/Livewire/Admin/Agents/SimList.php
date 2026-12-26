@@ -103,7 +103,7 @@ class SimList extends Component
         $search = trim($this->search);
         $live = app(PhoneConnections::class)->connectedIds();
 
-        $sims = AgentSim::query()
+        $sims = AgentSim::query()->onPhones()
             ->with(['agentDevice:id,nickname,status,device_id', 'serviceAssignments.service:id,name,logo_id,pin_required'])
             ->when($search !== '', fn ($q) => $q->where(fn ($s) => $s
                 ->where('msisdn', 'like', "%{$search}%")
@@ -125,10 +125,10 @@ class SimList extends Component
             'operators' => AgentDetail::OPERATORS,
             'smsSim' => $this->smsSimId ? AgentSim::with('agentDevice:id,nickname')->find($this->smsSimId) : null,
             'stats' => [
-                ['All SIMs', AgentSim::count(), 'text-gray-800', ''],
-                ['Ready', AgentSim::where('is_active', true)->where('match_status', AgentSim::MATCHED)->whereHas('agentDevice', fn ($a) => $a->where('status', AgentDevice::APPROVED))->count(), 'text-emerald-600', 'ready'],
-                ['Problem', AgentSim::where(fn ($s) => $s->where('is_active', false)->orWhere('match_status', '!=', AgentSim::MATCHED))->count(), 'text-red-500', 'problem'],
-                ['SMS on', AgentSim::where('sms_enabled', true)->count(), 'text-sky-600', 'sms'],
+                ['All SIMs', AgentSim::onPhones()->count(), 'text-gray-800', ''],
+                ['Ready', AgentSim::onPhones()->where('is_active', true)->where('match_status', AgentSim::MATCHED)->whereHas('agentDevice', fn ($a) => $a->where('status', AgentDevice::APPROVED))->count(), 'text-emerald-600', 'ready'],
+                ['Problem', AgentSim::onPhones()->where(fn ($s) => $s->where('is_active', false)->orWhere('match_status', '!=', AgentSim::MATCHED))->count(), 'text-red-500', 'problem'],
+                ['SMS on', AgentSim::onPhones()->where('sms_enabled', true)->count(), 'text-sky-600', 'sms'],
             ],
         ])->layout('layouts.admin.admin');
     }

@@ -46,7 +46,13 @@ class AgentSim extends Model
 
     public function agentDevice(): BelongsTo
     {
-        return $this->belongsTo(AgentDevice::class);
+        return $this->belongsTo(AgentDevice::class)->withTrashed();   // a deleted phone's history too
+    }
+
+    /** SIMs of phones we still have (not of deleted ones). */
+    public function scopeOnPhones($query): void
+    {
+        $query->whereIn('agent_device_id', AgentDevice::query()->select('id'));
     }
 
     public function services(): BelongsToMany

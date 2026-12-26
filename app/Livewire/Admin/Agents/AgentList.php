@@ -146,6 +146,40 @@ class AgentList extends Component
         $this->decide($id, 'disable', 'Phone disabled', $note);
     }
 
+    public function delete(int $id): void
+    {
+        abort_unless(auth()->user()->can('agent.manage'), 403);
+
+        $agent = AgentDevice::findOrFail($id);
+        try {
+            app(AgentRegistrationService::class)->delete($agent, auth()->user());
+        } catch (\DomainException $e) {
+            $this->dispatch('toast', ['type' => 'warning', 'message' => $e->getMessage()]);
+
+            return;
+        }
+        $this->dispatch('toast', ['type' => 'success', 'message' => "\"{$agent->nickname}\" deleted. Its history is kept."]);
+    }
+
+    public function restore(int $id): void
+    {
+        abort_unless(auth()->user()->can('agent.manage'), 403);
+
+        $agent = AgentDevice::onlyTrashed()->findOrFail($id);
+        app(AgentRegistrationService::class)->restore($agent, auth()->user());
+        $this->dispatch('toast', ['type' => 'success', 'message' => "\"{$agent->nickname}\" is back. Approve it, then add its wallets back."]);
+    }
+
+    /** What the admin must know before deleting: the wallets that go with it. */
+    public static function deleteWarning(AgentDevice $agent): string
+    {
+        $wallets = $agent->sims->flatMap(fn ($sim) => $sim->serviceAssignments
+            ->map(fn ($a) => $a->service?->name . ' ' . ($a->account_number ?: $sim->msisdn) . ($a->balance > 0 ? ' (৳' . number_format((float) $a->balance, 2) . ')' : '')));
+
+        return ($wallets->isEmpty() ? '' : 'Wallets still on it: ' . $wallets->implode(', ') . '. They leave the lists and balances and their PINs are dropped. SIM now in another phone? Add it there first. ')
+            . 'The app on it is signed out. SMS and transactions stay. You can restore it from the "Deleted" filter.';
+    }
+
     protected function decide(int $id, string $method, string $message, ?string $note = null): void
     {
         abort_unless(auth()->user()->can('agent.manage'), 403);
@@ -162,7 +196,8 @@ class AgentList extends Component
         $onlineSince = now()->subSeconds((int) config('agents.online_seconds', 120));
 
         $agents = AgentDevice::query()
-            ->with(['device', 'user:id,name,email', 'sims', 'jobsPausedBy:id,name'])
+            ->with(['device', 'user:id,name,email', 'sims.serviceAssignments.service:id,name', 'jobsPausedBy:id,name'])
+            ->when($this->status === 'deleted', fn ($q) => $q->onlyTrashed())
             ->when(in_array($this->status, AgentDevice::STATUSES, true), fn ($q) => $q->where('status', $this->status))
             ->when($this->status === 'online', fn ($q) => $q->where('last_seen_at', '>=', $onlineSince))
             ->when($this->status === 'alerts', fn ($q) => $q->whereHas('sims', fn ($s) => $s->whereIn('match_status', AgentSim::ALERT_STATUSES)))

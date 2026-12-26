@@ -124,7 +124,7 @@ class SmsInbox extends Component
             'numbers' => PhoneSms::query()->whereNotNull('receiver')
                 ->selectRaw('receiver, count(*) as total, sum(case when read_at is null then 1 else 0 end) as unread')
                 ->groupBy('receiver')->orderBy('receiver')->get(),
-            'phoneNames' => AgentDevice::pluck('nickname', 'id'),
+            'phoneNames' => AgentDevice::withTrashed()->pluck('nickname', 'id'),
             'stats' => [
                 'total' => PhoneSms::count(),
                 'today' => PhoneSms::where('received_at', '>=', local_today())->count(),
@@ -164,6 +164,7 @@ class SmsInbox extends Component
                     'sender' => $sender,
                     'phone' => $data['phoneNames'][$phoneId] ?? "Phone #{$phoneId}",
                     'phoneId' => $phoneId,
+                    'phoneExists' => AgentDevice::whereKey($phoneId)->exists(),   // not deleted
                     'slot' => $slot,
                     'msisdn' => $data['thread']->last()?->receiver ?? $data['thread']->last()?->sim?->msisdn,
                 ];

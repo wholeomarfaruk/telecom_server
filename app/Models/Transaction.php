@@ -382,7 +382,7 @@ class Transaction extends Model
 
     public function phone(): BelongsTo
     {
-        return $this->belongsTo(AgentDevice::class, 'agent_device_id');
+        return $this->belongsTo(AgentDevice::class, 'agent_device_id')->withTrashed();   // a deleted phone's history too
     }
 
     public function shop(): BelongsTo
