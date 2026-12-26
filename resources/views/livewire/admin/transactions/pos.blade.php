@@ -167,13 +167,26 @@
             </div>
         </div>
 
-        {{-- Rows --}}
-        <div class="flex-1 min-h-0 overflow-y-auto divide-y divide-gray-100">
+        {{-- Rows. By the list's own width (the side column takes some): narrow = the buttons go under the item, @3xl = all on one line --}}
+        <div class="@container flex-1 min-h-0 overflow-y-auto divide-y divide-gray-100">
             @forelse ($rows as $tx)
+                @php
+                    // Whose number is it? "+ Save" when it isn't kept under a customer yet.
+                    $digits = \App\Models\CustomerAccount::digits($tx->customer_number);
+                    $canSave = strlen($digits) >= 4 && ! $tx->hidesNumber() && auth()->user()->canAny(['transaction.manage', 'profile.edit']);
+                    $owner = $canSave && ! $tx->profile ? ($numberOwners[$digits] ?? null) : null;
+                    $save = match (true) {
+                        ! $canSave || $owner !== null => null,
+                        ! $tx->profile => ['openSaveNumber', '+ Save to customer', 'Pick or add the customer and save this number under them'],
+                        ! isset($savedNumbers[$tx->profile_id . '|' . $digits]) => ['saveNumberToCustomer', '+ Save to ' . \Illuminate\Support\Str::limit($tx->profile->display_name, 14),
+                            "Save this number under {$tx->profile->display_name}: it comes up by itself next time"],
+                        default => null,
+                    };
+                @endphp
                 <div wire:key="tx-{{ $tx->id }}" class="px-3 sm:px-4 py-2.5 hover:bg-gray-50/60 {{ $tx->needsCheck() ? 'bg-red-50/60' : '' }}">
-                    <div class="flex items-center gap-2 sm:gap-3">
+                    <div class="flex flex-wrap items-start gap-x-2 @3xl:flex-nowrap @3xl:items-center @3xl:gap-x-3">
                         {{-- What --}}
-                        <button type="button" wire:click="openDetail({{ $tx->id }})" class="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 text-left">
+                        <button type="button" wire:click="openDetail({{ $tx->id }})" class="flex items-start @3xl:items-center gap-2 @3xl:gap-3 min-w-0 flex-1 text-left">
                             @if ($tx->logoUrl())
                                 <img src="{{ $tx->logoUrl() }}" alt="" class="w-10 h-10 rounded-lg object-contain bg-white border border-gray-100 shrink-0">
                             @else
@@ -183,8 +196,8 @@
                             @endif
                             <span class="min-w-0">
                                 <span class="block text-sm font-semibold text-gray-800 leading-tight line-clamp-2">{{ $tx->title() }}</span>
-                                <span class="block md:hidden text-sm font-mono font-semibold text-gray-700">{{ $tx->shownNumber() ?? '—' }}</span>
-                                <span class="block text-[11px] text-gray-400 truncate">
+                                <span class="block @3xl:hidden text-sm font-mono font-semibold text-gray-700">{{ $tx->shownNumber() ?? '—' }}</span>
+                                <span class="line-clamp-2 @3xl:line-clamp-1 break-words text-[11px] text-gray-400">
                                     {{ local_time($tx->created_at)?->format('h:i A') }} · {{ $tx->reference }}
                                     @if ($tx->customer_name && ! $tx->hidesNumber()) · {{ $tx->customer_name }} @endif
                                     @if ($tx->face_score !== null) <i class="bx bx-face text-indigo-500" title="Customer known by face on the tablet ({{ number_format((float) $tx->face_score * 100) }}% sure). Check it is them."></i> @endif
@@ -195,28 +208,18 @@
                         </button>
 
                         {{-- Number --}}
-                        <div class="hidden md:block w-36 shrink-0">
+                        <div class="hidden @3xl:block w-36 shrink-0">
                             <span class="block text-sm font-mono font-semibold text-gray-800 select-all">{{ $tx->shownNumber() ?? '—' }}</span>
                             <span class="block text-[11px] text-gray-400">{{ $tx->direction === '+' ? 'from' : 'to' }}{{ $tx->account_type ? ' · ' . $tx->account_type : '' }}</span>
-                            @if ($tx->customer_number && ! $tx->hidesNumber() && strlen(\App\Models\CustomerAccount::digits($tx->customer_number)) >= 4)
-                                @canany(['transaction.manage', 'profile.edit'])
-                                    @if (! $tx->profile && isset($numberOwners[\App\Models\CustomerAccount::digits($tx->customer_number)]))
-                                        <span class="block text-[11px] text-gray-400 truncate max-w-full" title="Already saved under this customer">{{ \Illuminate\Support\Str::limit($numberOwners[\App\Models\CustomerAccount::digits($tx->customer_number)], 14) }}'s number</span>
-                                    @elseif (! $tx->profile)
-                                        <button type="button" wire:click="openSaveNumber({{ $tx->id }})" class="text-[11px] font-medium text-indigo-600 hover:underline truncate max-w-full" title="Pick or add the customer and save this number under them">
-                                            + Save to customer
-                                        </button>
-                                    @elseif (! isset($savedNumbers[$tx->profile_id . '|' . \App\Models\CustomerAccount::digits($tx->customer_number)]))
-                                        <button type="button" wire:click="saveNumberToCustomer({{ $tx->id }})" class="text-[11px] font-medium text-indigo-600 hover:underline truncate max-w-full" title="Save this number under {{ $tx->profile->display_name }}: it comes up by itself next time">
-                                            + Save to {{ \Illuminate\Support\Str::limit($tx->profile->display_name, 14) }}
-                                        </button>
-                                    @endif
-                                @endcanany
+                            @if ($owner !== null)
+                                <span class="block text-[11px] text-gray-400 truncate max-w-full" title="Already saved under this customer">{{ \Illuminate\Support\Str::limit($owner, 14) }}'s number</span>
+                            @elseif ($save)
+                                <button type="button" wire:click="{{ $save[0] }}({{ $tx->id }})" class="text-[11px] font-medium text-indigo-600 hover:underline truncate max-w-full" title="{{ $save[2] }}">{{ $save[1] }}</button>
                             @endif
                         </div>
 
                         {{-- Amount + status --}}
-                        <div class="sm:w-28 shrink-0 text-right">
+                        <div class="max-w-[45%] @3xl:w-28 @3xl:max-w-none shrink-0 text-right">
                             <span class="block text-base font-bold leading-tight {{ $tx->direction === '+' ? 'text-emerald-600' : 'text-gray-900' }}">{{ $tx->direction }}{{ $tk($tx->amount) }}</span>
                             @if ($tx->serviceCharge())
                                 <span class="block text-[11px] {{ $tx->serviceCharge() > 0 ? 'text-emerald-600' : 'text-red-500' }}" title="Customer paid {{ $tk($tx->charged) }}">paid {{ $tk($tx->charged) }}</span>
@@ -230,52 +233,55 @@
                         </div>
 
                         {{-- Actions --}}
-                        <div class="flex items-center justify-end gap-1 shrink-0">
+                        <div class="flex w-full flex-wrap items-center gap-x-1.5 *:mt-2 @3xl:w-auto @3xl:shrink-0 @3xl:flex-nowrap @3xl:justify-end @3xl:gap-x-1 @3xl:*:mt-0">
                             @can('transaction.manage')
                                 @if ($tx->status === 'requested')
-                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'send')" class="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700"><i class="bx bx-send"></i><span class="hidden sm:inline"> Send</span></button>
+                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'send')" class="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700"><i class="bx bx-send"></i> Send</button>
                                 @endif
                                 @if ($tx->status === 'unsettled' && $tx->needsCheck())
-                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'verify')" class="inline-flex items-center gap-1 px-2.5 py-1.5 text-sm font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100"><i class="bx bx-check-shield"></i><span class="hidden sm:inline"> Genuine</span></button>
-                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'fake')" class="inline-flex items-center gap-1 px-2.5 py-1.5 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700"><i class="bx bx-block"></i><span class="hidden sm:inline"> Fake</span></button>
+                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'verify')" class="inline-flex items-center gap-1 px-2.5 py-1.5 text-sm font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100"><i class="bx bx-check-shield"></i> Genuine</button>
+                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'fake')" class="inline-flex items-center gap-1 px-2.5 py-1.5 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700"><i class="bx bx-block"></i> Fake</button>
                                 @elseif ($tx->status === 'unsettled')
-                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'settle')" class="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700"><i class="bx bx-check"></i><span class="hidden sm:inline"> Settle</span></button>
+                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'settle')" class="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700"><i class="bx bx-check"></i> Settle</button>
                                 @endif
                                 @if ($tx->status === 'review')
-                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'resolve')" class="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-white bg-orange-500 rounded-lg hover:bg-orange-600"><i class="bx bx-search-alt"></i><span class="hidden sm:inline"> Resolve</span></button>
+                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'resolve')" class="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-white bg-orange-500 rounded-lg hover:bg-orange-600"><i class="bx bx-search-alt"></i> Resolve</button>
                                 @elseif (in_array($tx->status, ['processing', 'waiting'], true))
                                     {{-- Stuck on the phone (connection lost, USSD hung): staff checks and decides --}}
-                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'resolve')" title="Check the phone / wallet, then mark successful or failed" class="inline-flex items-center gap-1 px-2.5 py-1.5 text-sm font-medium text-orange-600 bg-orange-50 border border-orange-200 rounded-lg hover:bg-orange-100"><i class="bx bx-search-alt"></i><span class="hidden sm:inline"> Resolve</span></button>
+                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'resolve')" title="Check the phone / wallet, then mark successful or failed" class="inline-flex items-center gap-1 px-2.5 py-1.5 text-sm font-medium text-orange-600 bg-orange-50 border border-orange-200 rounded-lg hover:bg-orange-100"><i class="bx bx-search-alt"></i> Resolve</button>
                                 @endif
                                 @if (in_array($tx->status, ['review', 'failed'], true))
-                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'retry')" title="Only if you checked the money did NOT go" class="inline-flex items-center gap-1 px-2.5 py-1.5 text-sm font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100"><i class="bx bx-redo"></i><span class="hidden sm:inline"> Send again</span></button>
+                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'retry')" title="Only if you checked the money did NOT go" class="inline-flex items-center gap-1 px-2.5 py-1.5 text-sm font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100"><i class="bx bx-redo"></i> Send again</button>
                                 @endif
                                 @if ($tx->payment_status === 'due' && $tab === 'due')
-                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'paid')" class="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700"><i class="bx bx-money"></i><span class="hidden sm:inline"> Paid</span></button>
+                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'paid')" class="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700"><i class="bx bx-money"></i> Paid</button>
                                 @endif
                                 @if (\App\Services\Transactions\TransactionService::editable($tx))
-                                    <button type="button" wire:click="openEdit({{ $tx->id }})" title="Edit" class="w-8 h-8 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-indigo-50 hover:text-indigo-600"><i class="bx bx-edit-alt text-lg"></i></button>
+                                    <button type="button" wire:click="openEdit({{ $tx->id }})" title="Edit" class="w-9 h-9 @3xl:w-8 @3xl:h-8 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-indigo-50 hover:text-indigo-600"><i class="bx bx-edit-alt text-lg"></i></button>
                                 @endif
                                 @if ($tx->status === 'requested' || ($tx->status === 'pending' && ! $tx->job_msg_id))
-                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'cancel')" title="Cancel" class="w-8 h-8 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-red-50 hover:text-red-500"><i class="bx bx-x text-lg"></i></button>
+                                    <button type="button" wire:click="openAction({{ $tx->id }}, 'cancel')" title="Cancel" class="w-9 h-9 @3xl:w-8 @3xl:h-8 inline-flex items-center justify-center rounded-lg text-gray-400 hover:bg-red-50 hover:text-red-500"><i class="bx bx-x text-lg"></i></button>
                                 @endif
                             @endcan
-                            <button type="button" wire:click="openDetail({{ $tx->id }})" title="Details" class="hidden sm:inline-flex w-8 h-8 items-center justify-center rounded-lg text-gray-400 hover:bg-indigo-50 hover:text-indigo-600"><i class="bx bx-show text-lg"></i></button>
+                            @if ($save)
+                                <button type="button" wire:click="{{ $save[0] }}({{ $tx->id }})" class="@3xl:hidden ml-auto py-2 text-xs font-medium text-indigo-600" title="{{ $save[2] }}">{{ $save[1] }}</button>
+                            @endif
+                            <button type="button" wire:click="openDetail({{ $tx->id }})" title="Details" class="hidden @3xl:inline-flex w-8 h-8 items-center justify-center rounded-lg text-gray-400 hover:bg-indigo-50 hover:text-indigo-600"><i class="bx bx-show text-lg"></i></button>
                         </div>
                     </div>
 
                     @if ($tx->needsCheck())
-                        <p class="mt-1 text-xs text-red-600 pl-12 sm:pl-[3.25rem]"><i class="bx bx-error"></i> <b>Don't pay yet.</b> {{ $tx->shownText($tx->flag_reason) }}. Check balance on the wallet (*247#).</p>
+                        <p class="mt-1 text-xs text-red-600 @3xl:pl-[3.25rem]"><i class="bx bx-error"></i> <b>Don't pay yet.</b> {{ $tx->shownText($tx->flag_reason) }}. Check balance on the wallet (*247#).</p>
                     @endif
                     @if ($tx->status_reason && in_array($tx->status, ['pending', 'processing', 'review', 'failed', 'cancelled'], true))
-                        <p class="mt-1 text-xs {{ match ($tx->status) { 'pending' => 'text-gray-400', 'processing' => 'text-indigo-500', default => 'text-orange-600' } }} pl-12 sm:pl-[3.25rem]">
+                        <p class="mt-1 text-xs {{ match ($tx->status) { 'pending' => 'text-gray-400', 'processing' => 'text-indigo-500', default => 'text-orange-600' } }} @3xl:pl-[3.25rem]">
                             @if ($tx->status === 'processing' && str_contains($tx->status_reason, 'running')) <i class="bx bx-loader-alt bx-spin"></i> @endif{{ $tx->shownText($tx->status_reason) }}
                         </p>
                     @endif
                     {{-- In Bangla: what it means / what to do. Waiting ones only when staff must act (a repeat, after the PIN …). --}}
                     @php $guide = $tx->guide(); @endphp
                     @if ($guide && ! ($tx->status === 'waiting' && in_array($guide['key'], ['underprocess', 'no_clear'], true)))
-                        @include('livewire.admin.transactions.partials.guide-box', ['guide' => $guide, 'compact' => true, 'class' => 'pl-12 sm:pl-[3.25rem]'])
+                        @include('livewire.admin.transactions.partials.guide-box', ['guide' => $guide, 'compact' => true, 'class' => '@3xl:pl-[3.25rem]'])
                     @endif
                 </div>
             @empty
