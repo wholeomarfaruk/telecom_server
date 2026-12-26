@@ -8,7 +8,8 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cookie;
 
 /**
- * Which panel a session signed in to (chosen on the login page).
+ * Which panel a session signed in to (chosen on the login page; an account with
+ * only one panel always gets that one).
  *
  * A session is locked to exactly one panel: signed in as Admin it can never
  * open the Customer panel, and the other way round — even for a superadmin
@@ -37,6 +38,29 @@ class AuthPanel
     {
         session()->put(self::SESSION_KEY, $panel);
         Cookie::queue(self::COOKIE, $panel, 60 * 24 * 400);
+    }
+
+    /**
+     * The panel to sign in to: the picked one if the account has it, else the
+     * one it does have (staff left "Customer" selected → Admin). Null: no panel.
+     */
+    public static function forLogin(User $user, string $picked): ?string
+    {
+        foreach ([$picked, ...self::PANELS] as $panel) {
+            if ($user->hasPanel($panel)) {
+                return $panel;
+            }
+        }
+
+        return null;
+    }
+
+    /** What the login page starts on: the panel last used in this browser. */
+    public static function lastUsed(string $default): string
+    {
+        $last = request()->cookie(self::COOKIE);
+
+        return in_array($last, self::PANELS, true) ? $last : $default;
     }
 
     /** The panel this session is locked to, or null if it can't be told. */

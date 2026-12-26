@@ -70,9 +70,11 @@ class FortifyServiceProvider extends ServiceProvider
                     Fortify::username() => __('Please choose Customer or Admin panel.'),
                 ]);
             }
-            if (! $user->hasPanel($panel)) {
+            // An account without the picked panel goes to the one it has.
+            $panel = \App\Support\AuthPanel::forLogin($user, $panel);
+            if ($panel === null) {
                 throw ValidationException::withMessages([
-                    Fortify::username() => __('This account does not have :panel panel access.', ['panel' => \App\Support\AuthPanel::label($panel)]),
+                    Fortify::username() => __('This account does not have access to any panel. Please contact the administrator.'),
                 ]);
             }
 

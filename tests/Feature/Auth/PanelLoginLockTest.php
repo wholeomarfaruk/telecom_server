@@ -59,13 +59,49 @@ class PanelLoginLockTest extends TestCase
         $this->get(route('admin.dashboard'))->assertRedirect(route('customer.home'));
     }
 
-    public function test_login_refused_for_a_panel_the_account_lacks(): void
+    public function test_account_with_one_panel_always_lands_there(): void
     {
         $customer = User::factory()->create(['email' => 'cust@example.com', 'password' => bcrypt('secret-pass')]);
         $customer->panels()->attach(4);
 
-        $this->login('cust@example.com', 'admin')->assertSessionHasErrors('email');
+        $this->login('cust@example.com', 'admin')->assertRedirect(route('customer.home'));
+        $this->get(route('admin.dashboard'))->assertRedirect(route('customer.home'));
+        $this->post('/logout');
+
+        $staff = User::factory()->create(['email' => 'staff@example.com', 'password' => bcrypt('secret-pass')]);
+        $staff->assignRole('admin');
+        $staff->panels()->attach(1);
+
+        $this->login('staff@example.com', 'customer')->assertRedirect(route('admin.dashboard'));
+        $this->get(route('customer.home'))->assertRedirect(route('admin.dashboard'));
+    }
+
+    public function test_authenticator_app_code_lands_on_the_panel_too(): void
+    {
+        $this->both->forceFill([
+            'two_factor_secret' => encrypt('ABCDEFGHIJKLMNOP'),
+            'two_factor_recovery_codes' => encrypt(json_encode(['code-one'])),
+            'two_factor_confirmed_at' => now(),
+            'two_factor_method' => 'totp',
+        ])->save();
+
+        $this->login('both@example.com', 'admin')->assertRedirect('/two-factor-challenge');
+        $this->post('/two-factor-challenge', ['recovery_code' => 'code-one'])->assertRedirect(route('admin.dashboard'));
+        $this->assertAuthenticated();
+    }
+
+    public function test_account_without_any_panel_is_refused(): void
+    {
+        User::factory()->create(['email' => 'none@example.com', 'password' => bcrypt('secret-pass')]);
+
+        $this->login('none@example.com', 'customer')->assertSessionHasErrors('email');
         $this->assertGuest();
+    }
+
+    public function test_login_page_starts_on_the_panel_last_used_here(): void
+    {
+        $this->get('/login')->assertSee('name="panel" value="customer"', false);
+        $this->withCookie('auth_panel', 'admin')->get('/login')->assertSee('name="panel" value="admin"', false);
     }
 
     public function test_invalid_panel_value_is_refused(): void

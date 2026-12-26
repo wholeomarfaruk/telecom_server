@@ -29,6 +29,7 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->singleton(LoginResponse::class, \App\Http\Responses\LoginResponse::class);
+        $this->app->singleton(\Laravel\Fortify\Contracts\TwoFactorLoginResponse::class, \App\Http\Responses\LoginResponse::class);
 
         // Request Monitor: one DB profile per request (fresh per request / job).
         $this->app->scoped(\App\Support\RequestMonitor\QueryCollector::class);

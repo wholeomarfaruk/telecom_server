@@ -12,6 +12,7 @@
 <body class="antialiased min-h-screen bg-gray-100 flex items-center justify-center p-4">
 
     @php
+        $panel      = old('panel', \App\Support\AuthPanel::lastUsed('customer'));
         $siteName   = \App\Models\Setting::get('site_name', config('app.name'), 'general');
         $logoWhite  = \App\Models\Setting::get('site_logo_white', null, 'general');
         $logoUrl    = $logoWhite ? file_path($logoWhite) : null;
@@ -39,7 +40,7 @@
             </div>
 
             <form method="POST" action="{{ route('login') }}" class="px-6 py-5 space-y-4"
-                x-data="{ panel: @js(old('panel', 'customer')) }">
+                x-data="{ panel: @js($panel) }">
                 @csrf
 
                 @if ($errors->any())
@@ -62,7 +63,7 @@
                      (Admin can't open the Customer panel and vice versa). --}}
                 <div>
                     <span class="block text-sm font-medium text-gray-700 mb-1.5">Login to</span>
-                    <input type="hidden" name="panel" value="{{ old('panel', 'customer') }}" :value="panel">
+                    <input type="hidden" name="panel" value="{{ $panel }}" :value="panel">
                     <div class="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 p-1">
                         <button type="button" @click="panel = 'customer'"
                             :class="panel === 'customer' ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'"

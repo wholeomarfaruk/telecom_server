@@ -5,8 +5,10 @@ namespace App\Http\Responses;
 use App\Models\Panel;
 use App\Models\User;
 use Laravel\Fortify\Contracts\LoginResponse as LoginResponseContract;
+use Laravel\Fortify\Contracts\TwoFactorLoginResponse;
 
-class LoginResponse implements LoginResponseContract
+/** After a password sign-in and after the authenticator-app code. */
+class LoginResponse implements LoginResponseContract, TwoFactorLoginResponse
 {
     public function toResponse($request)
     {
