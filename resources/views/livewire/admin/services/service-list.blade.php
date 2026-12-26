@@ -426,11 +426,12 @@
                                 @endif
                             </div>
                             <div>
-                                <label class="block text-xs font-medium text-gray-600 mb-1.5">Issue rules (JSON) <span class="text-gray-400 font-normal">— this action's own, checked first</span></label>
-                                <textarea wire:model="actionRules" rows="6" spellcheck="false" class="{{ $input }} font-mono text-xs"></textarea>
+                                <label class="block text-xs font-medium text-gray-600 mb-1.5">Issue rules <span class="text-gray-400 font-normal">— this action's own, checked first</span></label>
+                                <div wire:key="rules-editor-action-{{ $actionId ?? 'new' }}">
+                                    @include('livewire.admin.services.partials.rules-editor', ['model' => 'actionRules'])
+                                </div>
                                 @error('actionRules') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
-                                <div class="flex items-center justify-between gap-2 mt-1">
-                                    <p class="text-xs text-gray-400">match (regex) — action: reply · reply_option · ask_user · abort · retry · wait</p>
+                                <div class="flex items-center justify-end gap-2 mt-1">
                                     <button wire:click="saveRulesToLibrary" type="button" class="shrink-0 text-xs font-medium text-indigo-600 hover:underline"><i class="bx bx-save"></i> Save to library</button>
                                 </div>
                                 @if ($ruleSets->isNotEmpty())

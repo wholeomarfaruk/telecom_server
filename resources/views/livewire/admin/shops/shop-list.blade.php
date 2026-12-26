@@ -60,7 +60,7 @@
 
                 <p class="mt-3 text-xs font-medium text-gray-400 uppercase tracking-wide">Today</p>
                 <dl class="mt-1 grid grid-cols-3 gap-2 text-sm">
-                    <div><dt class="text-xs text-gray-400">Sold ({{ $t['soldCount'] ?? 0 }})</dt><dd class="font-semibold text-gray-800">{{ $tk($t['sold'] ?? 0) }}</dd></div>
+                    <div><dt class="text-xs text-gray-400">Sale ({{ $t['soldCount'] ?? 0 }})</dt><dd class="font-semibold text-gray-800">{{ $tk($t['sold'] ?? 0) }}</dd></div>
                     <div><dt class="text-xs text-gray-400">Cash out</dt><dd class="font-semibold text-gray-800">{{ $tk($t['cashOut'] ?? 0) }}</dd></div>
                     <div><dt class="text-xs text-gray-400">Profit</dt><dd class="font-semibold {{ ($t['profit'] ?? 0) < 0 ? 'text-red-500' : 'text-emerald-600' }}">{{ $tk($t['profit'] ?? 0) }}</dd></div>
                     <div><dt class="text-xs text-gray-400">Dues (all)</dt><dd class="font-semibold text-amber-600">{{ $tk($t['due'] ?? 0) }}</dd></div>
@@ -86,7 +86,10 @@
                         {{ $s->users_count ? $s->users->pluck('name')->take(4)->implode(', ') . ($s->users_count > 4 ? ' +' . ($s->users_count - 4) : '') : 'No staff yet' }}
                     </p>
                     @can('shop.manage')
-                        <button type="button" wire:click="openStaff({{ $s->id }})" class="shrink-0 text-xs font-medium text-indigo-600 hover:underline">Staff</button>
+                        <span class="shrink-0 flex items-center gap-3">
+                            <button type="button" wire:click="openSees({{ $s->id }})" class="text-xs font-medium text-indigo-600 hover:underline">What they see</button>
+                            <button type="button" wire:click="openStaff({{ $s->id }})" class="text-xs font-medium text-indigo-600 hover:underline">Staff</button>
+                        </span>
                     @endcan
                 </div>
             </div>
@@ -119,6 +122,37 @@
                 <div class="flex justify-end gap-2 pt-1">
                     <button type="button" @click="open = false" class="px-4 py-2 text-sm font-medium text-gray-600 bg-white border border-gray-300 rounded-lg">Cancel</button>
                     <button type="submit" class="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700">Save</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    {{-- ── What the shop's people see ── --}}
+    <div x-cloak x-data="{ open: @entangle('seesModal') }" x-show="open" x-transition @keydown.escape.window="open = false" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
+        <div @click.outside="open = false" class="w-full max-w-md max-h-[92vh] flex flex-col bg-white rounded-2xl shadow-xl">
+            <div class="px-6 pt-5 pb-3 border-b border-gray-100">
+                <h2 class="text-base font-semibold text-gray-900">What they see{{ $seesShop ? ' · ' . $seesShop->name : '' }}</h2>
+                <p class="mt-0.5 text-xs text-gray-500">For this shop's manager and staff. ON = দেখবে, OFF = দেখবে না। You always see everything.</p>
+            </div>
+            <form wire:submit.prevent="saveSees" class="flex-1 min-h-0 flex flex-col">
+                <div class="flex-1 min-h-0 overflow-y-auto divide-y divide-gray-100 px-6">
+                    @foreach ($seesItems as $key => [$label, $hint])
+                        <label wire:key="see-{{ $seesShop->id }}-{{ $key }}" class="flex items-center gap-3 py-2.5 cursor-pointer">
+                            <span class="min-w-0 flex-1">
+                                <span class="block text-sm font-medium text-gray-800">{{ $label }}</span>
+                                <span class="block text-xs text-gray-400">{{ $hint }}</span>
+                            </span>
+                            <input wire:model="sees.{{ $key }}" type="checkbox" class="peer sr-only">
+                            <span class="shrink-0 relative w-10 h-6 rounded-full bg-gray-300 transition peer-checked:bg-indigo-600 peer-focus-visible:ring-2 peer-focus-visible:ring-indigo-300 after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-5 after:h-5 after:rounded-full after:bg-white after:shadow after:transition peer-checked:after:translate-x-4"></span>
+                        </label>
+                    @endforeach
+                </div>
+                <div class="px-6 py-4 border-t border-gray-100">
+                    <p class="mb-3 text-xs text-gray-400">{{ $seesShop && ($seesShop->is_default || \App\Services\Shops\FundBook::isOwnShop($seesShop)) ? 'The rest is always shown to the main shop and your own shop.' : 'Company commission is never shown to this shop.' }}</p>
+                    <div class="flex justify-end gap-2">
+                        <button type="button" @click="open = false" class="px-4 py-2 text-sm font-medium text-gray-600 bg-white border border-gray-300 rounded-lg">Cancel</button>
+                        <button type="submit" class="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700">Save</button>
+                    </div>
                 </div>
             </form>
         </div>

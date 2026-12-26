@@ -14,8 +14,11 @@ use Laravel\Sanctum\PersonalAccessToken;
 use Throwable;
 
 /**
- * Gate 1 — a user may only sign in from a device an admin approved for them.
+ * Gate 1 — nothing works on a device an admin didn't approve.
  *
+ * Browsers: approved as a whole (a row without a user). Until then every page
+ * shows "waiting for approval" (EnsureDeviceApproved), for superadmins too.
+ * Android app: approved per user, at sign-in:
  *  - the first sign-in from a new (device, user) pair files a pending request
  *    and notifies staff; the sign-in is refused with a "waiting for approval"
  *    message until an admin approves it;
@@ -23,7 +26,7 @@ use Throwable;
  *  - revoking or rejecting signs the app out (its tokens are deleted) and the
  *    next web request ends the browser session (EnsureDeviceApproved).
  *
- * Superadmins (config devices.approval.exempt_roles) are never gated.
+ * No browser approved yet (fresh install): the superadmin's becomes the first.
  */
 class DeviceApprovalService
 {
@@ -52,7 +55,7 @@ class DeviceApprovalService
 
     public function isExempt(User $user): bool
     {
-        $roles = (array) config('devices.approval.exempt_roles', ['superadmin']);
+        $roles = (array) config('devices.approval.exempt_roles', []);
 
         return $roles !== [] && $user->hasRole($roles);
     }
@@ -64,7 +67,7 @@ class DeviceApprovalService
      */
     public function ensureAccess(?Device $device, User $user, Request $request, string $source = Device::SOURCE_WEB, array $meta = []): ?DeviceApproval
     {
-        if (! $this->enabled() || $this->isExempt($user)) {
+        if (! $this->enabled() || ($source === Device::SOURCE_APP && $this->isExempt($user))) {
             return null;
         }
 
@@ -72,7 +75,14 @@ class DeviceApprovalService
             throw new DeviceAccessDenied('device_unknown', __('This device could not be identified. Allow cookies (or update the app) and try again.'));
         }
 
-        $approval = $this->requestAccess($device, $user, $request, $source, $meta);
+        if ($source === Device::SOURCE_WEB) {
+            $this->startWith($device, $user, $request);
+            // The browser itself is approved, unless this person was refused on it.
+            $refused = $this->refusedPair($device, $user);
+            $approval = $refused ?? $this->browserApproval($device) ?? $this->requestAccess($device, null, $request, $source, $meta + ['name' => $user->name]);
+        } else {
+            $approval = $this->requestAccess($device, $user, $request, $source, $meta);
+        }
 
         return match ($approval->status) {
             DeviceApproval::APPROVED => $approval,
@@ -85,9 +95,9 @@ class DeviceApprovalService
     }
 
     /** Find or file the (device, user) request; refreshes its request details. */
-    public function requestAccess(Device $device, User $user, Request $request, string $source, array $meta = []): DeviceApproval
+    public function requestAccess(Device $device, ?User $user, Request $request, string $source, array $meta = []): DeviceApproval
     {
-        $approval = DeviceApproval::firstOrNew(['device_id' => $device->id, 'user_id' => $user->id]);
+        $approval = DeviceApproval::firstOrNew(['device_id' => $device->id, 'user_id' => $user?->id]);
         $isNew = ! $approval->exists;
 
         $approval->fill([
@@ -109,7 +119,7 @@ class DeviceApprovalService
         if ($isNew) {
             AdminAlert::toHoldersOf(
                 'device_access.manage',
-                "Device access request from {$user->name}: {$device->label()}",
+                'Device access request from ' . ($user?->name ?? $meta['name'] ?? 'someone') . ": {$device->label()}",
                 $this->adminUrl(),
                 'warning',
             );
@@ -127,6 +137,61 @@ class DeviceApprovalService
             fn () => DeviceApproval::where('device_id', $device->id)->where('user_id', $user->id)
                 ->where('status', DeviceApproval::APPROVED)->exists(),
         );
+    }
+
+    // ── Browsers ────────────────────────────────────────────────────────
+
+    public function browserApproval(Device $device): ?DeviceApproval
+    {
+        return DeviceApproval::where('device_id', $device->id)->whereNull('user_id')->first();
+    }
+
+    /** May this browser open the site at all? */
+    public function isBrowserApproved(Device $device): bool
+    {
+        // Only a yes is remembered: an approval must open the site at once, however it was given.
+        $key = static::cacheKey($device->id, 0);
+        if (Cache::get($key)) {
+            return true;
+        }
+        if (! $this->browserApproval($device)?->isApproved()) {
+            return false;
+        }
+        Cache::put($key, true, self::CACHE_TTL_SECONDS);
+
+        return true;
+    }
+
+    /** This person was rejected / revoked on this device. */
+    public function refusedPair(Device $device, User $user): ?DeviceApproval
+    {
+        return DeviceApproval::where('device_id', $device->id)->where('user_id', $user->id)
+            ->whereIn('status', [DeviceApproval::REJECTED, DeviceApproval::REVOKED])->first();
+    }
+
+    /** Is any browser approved? If none is, nobody could approve one. */
+    public function hasApprovedBrowser(): bool
+    {
+        return DeviceApproval::whereNull('user_id')->where('status', DeviceApproval::APPROVED)->exists();
+    }
+
+    /** Fresh install: the first browser a superadmin uses is approved, so there is one to approve the others from. */
+    public function startWith(Device $device, User $user, Request $request): bool
+    {
+        if (! $user->hasRole('superadmin') || $this->hasApprovedBrowser()) {
+            return false;
+        }
+        $this->approveBrowser($device, $user, $request->ip(), 'First browser');
+
+        return true;
+    }
+
+    /** Approve a browser without a request (this one, or from the command line). */
+    public function approveBrowser(Device $device, ?User $by, ?string $ip = null, ?string $note = null): void
+    {
+        $approval = $this->browserApproval($device) ?? new DeviceApproval(['device_id' => $device->id, 'request_count' => 1, 'request_ip' => $ip, 'last_requested_at' => now()]);
+        $approval->fill(['status' => DeviceApproval::APPROVED, 'source' => Device::SOURCE_WEB, 'note' => $note, 'decided_by' => $by?->id, 'decided_at' => now()])->save();
+        static::forget($device->id, 0);
     }
 
     public function approve(DeviceApproval $approval, User $admin, ?string $note = null): void
@@ -154,7 +219,7 @@ class DeviceApprovalService
                 'decided_at' => now(),
             ]);
 
-            if ($status !== DeviceApproval::APPROVED) {
+            if ($status !== DeviceApproval::APPROVED && $approval->user) {
                 // App sessions die immediately; browser sessions on their next request.
                 PersonalAccessToken::where('device_id', $approval->device_id)
                     ->where('tokenable_type', $approval->user->getMorphClass())
@@ -163,11 +228,11 @@ class DeviceApprovalService
             }
         });
 
-        static::forget($approval->device_id, $approval->user_id);
+        static::forget($approval->device_id, (int) $approval->user_id);
 
         activity('devices')->causedBy($admin)->performedOn($approval)->event('updated')
             ->withProperties(['status' => $status, 'device_id' => $approval->device_id, 'user_id' => $approval->user_id])
-            ->log(ucfirst($status) . " device access #{$approval->id} ({$approval->user?->name})");
+            ->log(ucfirst($status) . " device access #{$approval->id} (" . ($approval->user?->name ?? $approval->request_meta['name'] ?? 'browser') . ')');
     }
 
     public static function cacheKey(int $deviceId, int $userId): string

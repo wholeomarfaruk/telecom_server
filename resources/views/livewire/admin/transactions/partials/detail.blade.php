@@ -1,7 +1,8 @@
 {{-- Transaction details drawer. Needs $detail, closeDetail(); actions need openAction() ($withActions). --}}
 @php $tk = fn ($v) => '৳' . number_format((float) $v, 2); @endphp
     @if ($detail)
-        @php $hidden = $detail->hidesNumber(); @endphp
+        @php $hidden = $detail->hidesNumber(); $shopOnly = \App\Services\Shops\Shops::walletProfitHidden();
+            $hides = array_map(fn ($k) => \App\Services\Shops\Shops::hides($k), ['sms' => 'sms', 'sim' => 'sim', 'ussd' => 'ussd', 'receipts' => 'receipts', 'profit' => 'profit']); @endphp
         <div class="fixed inset-0 z-50 flex justify-end bg-black/40" wire:click.self="closeDetail">
             <div class="w-full max-w-md h-full bg-white shadow-2xl overflow-y-auto">
                 <div class="flex items-center justify-between px-5 py-4 border-b border-gray-100 sticky top-0 bg-white">
@@ -20,7 +21,7 @@
                                 <span class="px-2 py-0.5 rounded-full text-xs font-medium {{ \App\Models\Transaction::paymentColor($detail->payment_status) }}">{{ \App\Models\Transaction::paymentLabel($detail->payment_status) }}</span>
                             @endif
                         </div>
-                        @if ($detail->status_reason) <p class="text-xs text-orange-600 mt-2">{{ $detail->status_reason }}</p> @endif
+                        @if ($detail->status_reason) <p class="text-xs text-orange-600 mt-2">{{ $detail->shownText($detail->status_reason) }}</p> @endif
                         @include('livewire.admin.transactions.partials.guide-box', ['guide' => $detail->guide(), 'class' => 'mt-3'])
                         @if ($detail->flag_reason)
                             <p class="text-xs mt-2 {{ $detail->needsCheck() ? 'text-red-600 font-semibold' : 'text-gray-500' }}">
@@ -39,16 +40,16 @@
                             ['Account type', $detail->account_type],
                             ['Customer', ! $hidden && ($detail->profile ? $detail->profile->display_name . ($detail->profile->phone ? ' · ' . $detail->profile->phone : '') : $detail->customer_name) ? ($detail->profile ? $detail->profile->display_name . ($detail->profile->phone ? ' · ' . $detail->profile->phone : '') : $detail->customer_name) . ($detail->face_score !== null ? ' · known by face (' . number_format((float) $detail->face_score * 100) . '%)' : '') : null],
                             ['TrxID', $detail->trx_id],
-                            ['Our number', $detail->account_number],
-                            ['Phone', $detail->simLabel(' · ')],
-                            ['Balance before', $detail->balance_before !== null ? $tk($detail->balance_before) : null],
-                            ['Balance after', $detail->balance_after !== null ? $tk($detail->balance_after) : null],
+                            ['Our number', $hides['sim'] ? null : $detail->account_number],
+                            ['Phone', $hides['sim'] ? null : $detail->simLabel(' · ')],
+                            ['Balance before', ! $shopOnly && $detail->balance_before !== null ? $tk($detail->balance_before) : null],
+                            ['Balance after', ! $shopOnly && $detail->balance_after !== null ? $tk($detail->balance_after) : null],
                             [$detail->direction === '+' ? 'Cash given' : 'Customer paid', $detail->charged !== null ? $tk($detail->charged) : null],
                             [$detail->direction === '+' ? 'We kept' : 'Service charge', $detail->serviceCharge() !== null ? ($detail->serviceCharge() < 0 ? '−' . $tk(abs($detail->serviceCharge())) : $tk($detail->serviceCharge())) : null],
                             ['Fee (wallet took)', $detail->fee !== null ? ((float) $detail->fee == 0 ? 'Free' : '−' . $tk($detail->fee)) . ($detail->fee_manual ? ' · set by hand' : '') : null],
-                            ['Commission', $detail->commission !== null ? ($detail->commission < 0 ? 'Fee ' . $tk(abs((float) $detail->commission)) : $tk($detail->commission)) : ($detail->balance_after !== null ? 'Unknown (balance moved by something else)' : null)],
-                            ['Profit', $detail->profit() !== null ? $tk($detail->profit()) : null],
-                            ['Shop commission', ($shopCommission = (float) \App\Models\CommissionEntry::where('transaction_id', $detail->id)->where('type', 'earn')->sum('amount')) ? $tk($shopCommission) : null],
+                            ['Commission', $shopOnly ? null : ($detail->commission !== null ? ($detail->commission < 0 ? 'Fee ' . $tk(abs((float) $detail->commission)) : $tk($detail->commission)) : ($detail->balance_after !== null ? 'Unknown (balance moved by something else)' : null))],
+                            [$shopOnly ? 'Your profit' : 'Profit', ! $hides['profit'] && $detail->shownProfit() !== null ? $tk($detail->shownProfit()) : null],
+                            [$shopOnly ? 'Your commission' : 'Shop commission', ! $hides['profit'] && ($shopCommission = (float) \App\Models\CommissionEntry::where('transaction_id', $detail->id)->where('type', 'earn')->sum('amount')) ? $tk($shopCommission) : null],
                             ['Created by', ($detail->creator?->name ?? $detail->channel) . ($detail->manual ? ' · by hand (no SMS / app)' : '')],
                             ['Sent by', $detail->sender?->name],
                             ['Note', $detail->shownText($detail->note)],
@@ -60,15 +61,15 @@
                             @endif
                         @endforeach
                     </dl>
-                    @if ($detail->response)
-                        <div><p class="text-xs font-semibold text-gray-500 mb-1">Phone (USSD) answer</p><p class="text-sm text-gray-700 bg-gray-50 rounded-lg p-3 whitespace-pre-line">{{ $detail->response }}</p></div>
+                    @if ($detail->response && ! $hides['ussd'])
+                        <div><p class="text-xs font-semibold text-gray-500 mb-1">Phone (USSD) answer</p><p class="text-sm text-gray-700 bg-gray-50 rounded-lg p-3 whitespace-pre-line">{{ $detail->shownText($detail->response) }}</p></div>
                     @endif
-                    @if ($detail->proof_path && ! $hidden)
+                    @if ($detail->proof_path && ! $hidden && ! $hides['receipts'])
                         <a href="{{ \Illuminate\Support\Facades\Storage::disk('public')->url($detail->proof_path) }}" target="_blank" rel="noopener" class="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">
                             <i class="bx bx-image text-indigo-500"></i> Wallet app screenshot <i class="bx bx-link-external ml-auto text-gray-400"></i>
                         </a>
                     @endif
-                    @if ($detail->sms_body)
+                    @if ($detail->sms_body && ! $hides['sms'])
                         <div><p class="text-xs font-semibold text-gray-500 mb-1">SMS</p><p class="text-sm text-gray-700 bg-emerald-50/60 rounded-lg p-3 whitespace-pre-line">{{ $detail->shownText($detail->sms_body) }}</p></div>
                     @endif
                     <div>
@@ -77,19 +78,19 @@
                             @foreach ($detail->events as $event)
                                 @php
                                     $d = $event->data ?? [];
-                                    $said = array_filter([
+                                    $said = array_diff_key(array_filter([
                                         'USSD screens' => ! empty($d['screens']) ? implode("\n────────\n", (array) $d['screens']) : null,
                                         'Phone (USSD) answer' => empty($d['screens']) ? ($d['response'] ?? null) : null,
                                         'Phone said' => $d['reason'] ?? null,
-                                        'SMS' => $d['sms'] ?? null,
+                                        'SMS' => $hides['sms'] ? null : ($d['sms'] ?? null),
                                         'Answer before sending again' => $d['previous_response'] ?? null,
                                         'Reason before sending again' => $d['previous_reason'] ?? null,
-                                    ]);
+                                    ]), $hides['ussd'] ? array_flip(['USSD screens', 'Phone (USSD) answer', 'Phone said', 'Answer before sending again']) : []);
                                 @endphp
                                 <li class="ml-4">
                                     <span class="absolute -left-1.5 mt-1.5 w-3 h-3 rounded-full border-2 border-white {{ str_contains(\App\Models\Transaction::statusColor($event->to_status), 'emerald') ? 'bg-emerald-500' : (str_contains(\App\Models\Transaction::statusColor($event->to_status), 'red') ? 'bg-red-500' : 'bg-indigo-400') }}"></span>
                                     <p class="text-sm text-gray-800"><b>{{ \App\Models\Transaction::statusLabel($event->to_status) }}</b> · {{ $detail->shownText($event->note) }}</p>
-                                    <p class="text-xs text-gray-400">{{ local_time($event->created_at)?->format('d M, h:i:s A') }}{{ $event->user ? ' · ' . $event->user->name : '' }}{{ ! empty($d['phone']) ? ' · ' . $d['phone'] . ' SIM ' . ($d['slot'] ?? '?') : '' }}</p>
+                                    <p class="text-xs text-gray-400">{{ local_time($event->created_at)?->format('d M, h:i:s A') }}{{ $event->user ? ' · ' . $event->user->name : '' }}{{ ! empty($d['phone']) && ! $hides['sim'] ? ' · ' . $d['phone'] . ' SIM ' . ($d['slot'] ?? '?') : '' }}</p>
                                     @if (! empty($d['bn']['what']))
                                         <p class="mt-1 text-xs text-gray-700 leading-snug" lang="bn"><b>{{ $d['bn']['what'] }}</b> {{ $d['bn']['todo'] ?? '' }}</p>
                                     @endif

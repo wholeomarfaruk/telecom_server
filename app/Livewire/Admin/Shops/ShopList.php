@@ -40,6 +40,12 @@ class ShopList extends Component
     public string $fundNote = '';
     public string $fundPin = '';
 
+    /** What the shop's people see (Shops::VISIBILITY). */
+    public bool $seesModal = false;
+    public ?int $seesShopId = null;
+    /** @var array<string, bool> */
+    public array $sees = [];
+
     public bool $ledgerModal = false;
     public ?int $ledgerShopId = null;
 
@@ -142,6 +148,39 @@ class ShopList extends Component
         $this->dispatch('toast', ['type' => 'success', 'message' => "Staff of {$shop->name} saved"]);
     }
 
+    // ── What they see ───────────────────────────────────────────────────
+
+    public function openSees(int $id): void
+    {
+        $this->manage();
+        $shop = Shop::findOrFail($id);
+        $this->seesShopId = $shop->id;
+        $this->sees = array_map(fn ($v) => $v[2], Shops::visibility($shop));
+        $this->seesModal = true;
+    }
+
+    public function saveSees(): void
+    {
+        $this->manage();
+        $shop = Shop::findOrFail($this->seesShopId);
+        $before = Shops::visibility($shop);
+        $new = [];
+        $changed = [];
+        foreach ($before as $key => [$label, , $shown]) {
+            $new[$key] = (bool) ($this->sees[$key] ?? $shown);
+            if ($new[$key] !== $shown) {
+                $changed[] = $label . ($new[$key] ? ' shown' : ' hidden');
+            }
+        }
+        $settings = $shop->settings ?? [];
+        $shop->update(['settings' => array_merge($settings, ['sees' => array_merge($settings['sees'] ?? [], $new)])]);
+        if ($changed) {
+            activity()->performedOn($shop)->causedBy(auth()->user())->log("What {$shop->name} sees: " . implode(', ', $changed));
+        }
+        $this->seesModal = false;
+        $this->dispatch('toast', ['type' => 'success', 'message' => "What {$shop->name} sees: saved"]);
+    }
+
     // ── Fund ────────────────────────────────────────────────────────────
 
     public function openFund(int $id, string $action = 'add'): void
@@ -225,6 +264,8 @@ class ShopList extends Component
                     ->with('roles:id,name')->orderBy('name')->limit(100)->get(['id', 'name', 'email', 'phone'])
                 : collect(),
             'staffShop' => $this->staffModal ? Shop::find($this->staffShopId) : null,
+            'seesShop' => $seesShop = $this->seesModal ? Shop::find($this->seesShopId) : null,
+            'seesItems' => $seesShop ? Shops::visibility($seesShop) : [],
             'fund' => $this->fundView(),
             'commission' => app(\App\Services\Shops\CommissionBook::class)->earnedSince(\Carbon\Carbon::now(site_timezone())->startOfMonth()->utc()),
             'fundShop' => $this->fundModal ? Shop::find($this->fundShopId) : null,

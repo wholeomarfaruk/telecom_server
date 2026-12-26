@@ -36,7 +36,7 @@
         @if (app()->isDownForMaintenance())
             <div class="-mx-3 sm:-mx-4 lg:-mx-6 -mt-3 sm:-mt-4 lg:-mt-6 mb-3 sm:mb-4 lg:mb-6 bg-red-600 text-white text-sm font-medium text-center py-2 px-4">
                 Maintenance Mode is ON — the public site is inaccessible to visitors.
-                <a href="{{ route('admin.site-settings') }}" class="underline hover:no-underline ml-1">Turn it off</a>
+                @can('site_settings.manage') <a href="{{ route('admin.site-settings') }}" class="underline hover:no-underline ml-1">Turn it off</a> @endcan
             </div>
         @endif
 
@@ -97,7 +97,9 @@
             // Creating component Dropdown
             Alpine.data('dropdown', () => ({
                 open: false,
+                box: null,
                 init() {
+                    this.box = this.$el;   // $root inside toggle() is the icon's own component
                     // Close children when sidebar collapses
                     this.$watch('$store.sidebar.expanded', val => {
                         if (!val) this.open = false;
@@ -106,10 +108,18 @@
                 toggle(tab) {
                     this.open = !this.open;
                     Alpine.store('sidebar').active = tab;
+                    if (this.open && !Alpine.store('sidebar').expanded) this.$nextTick(() => this.place());
+                },
+                // Collapsed rail: the submenu opens beside its icon and stays on the screen.
+                place() {
+                    const panel = this.box.querySelector('[x-show="open"]');
+                    const box = this.box.getBoundingClientRect();
+                    panel.style.left = (box.right + 12) + 'px';
+                    panel.style.top = Math.max(8, Math.min(box.top, window.innerHeight - panel.offsetHeight - 8)) + 'px';
                 },
                 activeClass: 'bg-gray-800 text-gray-200',
                 expandedClass: 'border-l border-gray-400 ml-4 pl-4',
-                shrinkedClass: 'sm:absolute top-0 left-20 sm:shadow-md sm:z-10 sm:bg-gray-900 sm:rounded-md sm:p-4 border-l sm:border-none border-gray-400 ml-4 pl-4 sm:ml-0 w-28'
+                shrinkedClass: 'sm:fixed sm:shadow-md sm:z-50 sm:bg-gray-900 sm:rounded-md sm:p-4 border-l sm:border-none border-gray-400 ml-4 pl-4 sm:ml-0 w-44 sm:max-h-[95vh] sm:overflow-y-auto'
             }));
             // Creating component Sub Dropdown
             Alpine.data('sub_dropdown', () => ({
@@ -123,7 +133,15 @@
             // Creating tooltip
             Alpine.data('tooltip', () => ({
                 show: false,
-                visibleClass: 'block sm:absolute -top-7 sm:border border-gray-800 left-5 sm:text-sm sm:bg-gray-900 sm:px-2 sm:py-1 sm:rounded-md'
+                init() {
+                    // Collapsed rail: the name shows beside the icon.
+                    this.$el.addEventListener('mouseenter', () => {
+                        const name = this.$el.querySelector('h1');
+                        const box = this.$el.getBoundingClientRect();
+                        if (name) Object.assign(name.style, { left: (box.right + 8) + 'px', top: (box.top + 5) + 'px' });
+                    });
+                },
+                visibleClass: 'block sm:fixed sm:z-50 sm:pointer-events-none sm:whitespace-nowrap sm:text-gray-200 sm:border border-gray-800 sm:text-sm sm:bg-gray-900 sm:px-2 sm:py-1 sm:rounded-md'
             }))
 
         })

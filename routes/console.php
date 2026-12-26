@@ -16,6 +16,28 @@ Artisan::command('scheduler:heartbeat', function () {
 })->purpose('Record a heartbeat used to verify the scheduler is running')
     ->everyMinute();
 
+// Locked out of every approved browser: approve one from the server.
+Artisan::command('devices:approve {request? : The # shown on the waiting page}', function () {
+    $waiting = \App\Models\DeviceApproval::with(['device', 'user'])->where('status', 'pending')->latest('last_requested_at')->get();
+    if (! $this->argument('request')) {
+        $this->table(['#', 'Who', 'Device', 'IP', 'Asked'], $waiting->map(fn ($a) => [$a->id, $a->user?->name ?? $a->request_meta['name'] ?? '', $a->device?->label(), $a->request_ip, $a->last_requested_at?->diffForHumans()]));
+        $this->info('Approve one: php artisan devices:approve <#>');
+
+        return 0;
+    }
+    $approval = \App\Models\DeviceApproval::find((int) $this->argument('request'));
+    if (! $approval) {
+        $this->error('No such request.');
+
+        return 1;
+    }
+    $approval->update(['status' => 'approved', 'decided_at' => now(), 'note' => 'Approved on the server']);
+    \App\Services\Devices\DeviceApprovalService::forget($approval->device_id, (int) $approval->user_id);
+    $this->info("Request #{$approval->id} approved.");
+
+    return 0;
+})->purpose('List devices waiting for approval, or approve one');
+
 Artisan::command('devices:prune', function () {
     // Device visit history past its retention, and anonymous devices (no
     // user, no blocks) that haven't been seen for a long time.
@@ -24,6 +46,7 @@ Artisan::command('devices:prune', function () {
     $devices = \App\Models\Device::whereNull('user_id')
         ->where(fn ($q) => $q->whereNull('last_active_at')->orWhere('last_active_at', '<', now()->subDays(max(1, (int) config('devices.prune_inactive_days')))))
         ->whereDoesntHave('blocks')
+        ->whereDoesntHave('approvals', fn ($q) => $q->where('status', '!=', 'pending'))
         ->delete();
 
     $this->info("Deleted {$visits} old visit(s) and {$devices} inactive anonymous device(s).");

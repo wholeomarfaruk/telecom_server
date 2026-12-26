@@ -22,13 +22,14 @@
                             @if ($proof->account) · {{ \App\Services\Transactions\TransactionService::accountLabel($proof->account) }} @endif
                         </p>
                         <p class="text-gray-400">{{ $proof->device?->nickname ?? 'Phone' }} · {{ local_time($proof->shared_at ?? $proof->created_at)?->format('h:i A') }}</p>
-                        @if ($bc = $proof->balanceCheck)
+                        @if (($bc = $proof->balanceCheck) && ! \App\Services\Shops\Shops::hides('balance'))
                             <p class="mt-0.5" lang="bn">
                                 @if ($bc->status === 'pending')
                                     <span class="text-sky-700"><i class="bx bx-loader-alt bx-spin"></i> ব্যালেন্স চেক হচ্ছে…</span>
                                 @elseif ($bc->real_balance !== null)
                                     <span class="text-gray-700">ওয়ালেট ৳{{ number_format((float) $bc->real_balance, 2) }}</span>
-                                    @if (abs((float) $bc->gap) >= 1)
+                                    @if (\App\Services\Shops\Shops::hides('gaps'))
+                                    @elseif (abs((float) $bc->gap) >= 1)
                                         <span class="text-amber-700">· ৳{{ number_format(abs((float) $bc->gap), 2) }} {{ (float) $bc->gap < 0 ? 'কম' : 'বেশি' }} ছিল</span>
                                     @else
                                         <span class="text-emerald-700">· মিলেছে</span>
@@ -42,7 +43,7 @@
                             <p class="mt-0.5 font-mono text-gray-700">TrxID {{ $proof->trx_id }}</p>
                         @endif
                         @if ($proof->text)
-                            <p class="mt-0.5 text-gray-600 truncate" title="{{ $proofText = \App\Services\Shops\Shops::numbersHidden() ? \App\Models\Transaction::withoutNumbers($proof->text) : $proof->text }}">{{ $proofText }}</p>
+                            <p class="mt-0.5 text-gray-600 truncate" title="{{ $proofText = \App\Models\Transaction::withoutCommission(\App\Services\Shops\Shops::numbersHidden() ? \App\Models\Transaction::withoutNumbers($proof->text) : $proof->text) }}">{{ $proofText }}</p>
                         @endif
                         <div class="mt-1.5 flex flex-wrap gap-1.5">
                             <button type="button" wire:click="$dispatch('open-screenshot', { accountId: {{ $proof->agent_sim_service_id ? (int) $proof->agent_sim_service_id : 'null' }}, proofId: {{ $proof->id }} })"

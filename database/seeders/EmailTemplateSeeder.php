@@ -61,7 +61,7 @@ class EmailTemplateSeeder extends Seeder
         ];
 
         foreach ($defaults as $template) {
-            EmailTemplate::updateOrCreate(
+            EmailTemplate::firstOrCreate(
                 ['key' => $template['key']],
                 [
                     'label' => $template['label'],

@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Livewire\Admin\Services\CommissionRules;
+use App\Livewire\Admin\Services\Library;
 use App\Livewire\Admin\Shops\Commissions;
 use App\Models\AgentDevice;
 use App\Models\AgentSim;
@@ -230,13 +232,17 @@ class ShopCommissionTest extends TestCase
     public function test_the_admin_saves_a_rule_gives_it_and_stops_it(): void
     {
         $this->actingAs($this->owner);
-        $page = Livewire::test(Commissions::class)
+        $rules = Livewire::test(CommissionRules::class)
             ->call('openRule')->call('example', 'per')->assertSee('৳5.00')->call('saveRule')->assertHasNoErrors();
         $rule = CommissionRule::sole();
+        // It is in the Library, and "Give to shops" there opens the form with it.
+        Livewire::test(Library::class)->set('tab', 'commission')->assertSeeLivewire(CommissionRules::class)->assertSee('Commission rules')->assertSee($rule->name);
+        Livewire::withQueryParams(['give' => $rule->id])->test(Commissions::class)->assertSet('giveModal', true)->assertSet('giveRule', (string) $rule->id);
+        $page = Livewire::withQueryParams([])->test(Commissions::class);
         $page->call('openGive', $rule->id)->set('shopsMode', 'some')->call('saveGive')->assertHasErrors('shopIds')
             ->set('shopIds', [(string) $this->banani->id])->set('productsMode', 'some')->set('productIds', [(string) $this->cashIn->product_id])
-            ->call('saveGive')->assertHasNoErrors()->assertSet('tab', 'given')->assertSee('Banani')->assertSee('Cash in')->assertSee('All wallets')
-            ->call('deleteRule', $rule->id);
+            ->call('saveGive')->assertHasNoErrors()->assertSet('tab', 'given')->assertSee('Banani')->assertSee('Cash in')->assertSee('All wallets');
+        $rules->call('deleteRule', $rule->id);
         $this->assertNotNull(CommissionRule::find($rule->id), 'in use: not deleted');
 
         $this->sell($this->staff, 5000);
@@ -245,7 +251,8 @@ class ShopCommissionTest extends TestCase
         $this->actingAs($this->owner);
         Livewire::test(Commissions::class)->call('showHistory', $this->banani->id)->assertSee('৳10.00')->assertDontSee('Added to fund');
         $page = Livewire::test(Commissions::class)->call('stop', CommissionAssignment::sole()->id)->call('openGive', null, CommissionAssignment::sole()->id)
-            ->assertSet('shopIds', [(string) $this->banani->id])->set('giveModal', false)->call('deleteRule', $rule->id);
+            ->assertSet('shopIds', [(string) $this->banani->id])->set('giveModal', false);
+        $rules->call('deleteRule', $rule->id);
         $this->assertNull(CommissionRule::find($rule->id));
         $page->set('tab', 'given')->set('showEnded', true)->assertSee('Stopped');
         $this->get(route('admin.shops.index'))->assertOk()->assertSee('Commission this month');
@@ -277,7 +284,7 @@ class ShopCommissionTest extends TestCase
         $this->give($rule);
         $this->sell($this->staff, 5000);
         $this->actingAs($this->owner);
-        Livewire::test(Commissions::class)
+        Livewire::test(CommissionRules::class)
             ->call('openRule', $rule->id)->set('step', '1000')->call('saveRule')->assertHasErrors('step')
             ->set('step', '10000')->set('value', '7')->call('saveRule')->assertHasNoErrors();
         $this->assertSame(7.0, $rule->fresh()->value);
@@ -288,10 +295,163 @@ class ShopCommissionTest extends TestCase
         $this->give($this->rule([]));
         $this->sell($this->staff, 1000);
         $this->get(route('admin.shops.commission'))->assertOk()->assertSee('Banani')->assertDontSee('Main shop');
-        Livewire::test(Commissions::class)->assertSee('৳2.00')->assertDontSee('Saved rules')->set('tab', 'rules')->assertSet('tab', 'shops')
+        Livewire::test(Commissions::class)->assertSee('৳2.00')->assertDontSee('Rules in the Library')->set('tab', 'given')->assertSet('tab', 'shops')
             ->set('tab', 'history')->set('shopFilter', (string) $this->main->id)->assertSee('No commission yet');
         Livewire::test(Commissions::class)->call('openPay', $this->banani->id)->assertForbidden();
         Livewire::test(Commissions::class)->call('saveGive')->assertForbidden();
-        Livewire::test(Commissions::class)->call('saveRule')->assertForbidden();
+        Livewire::test(CommissionRules::class)->assertForbidden();
+        Livewire::test(Library::class)->assertForbidden();
+    }
+
+    public function test_gaps_are_not_for_the_other_shops_and_the_admin_can_hide_the_sms_from_a_shop(): void
+    {
+        $tx = $this->sell($this->staff, 1000);
+        $tx->update(['sms_body' => 'Cash In SECRETSMS']);
+        $gap = \App\Models\BalanceCheck::create(['agent_sim_service_id' => AgentSimService::first()->id, 'reason' => 'gap', 'gap' => -321.45, 'status' => 'gap']);
+        $pos = \App\Livewire\Admin\Transactions\Pos::class;
+        $as = function (User $u) use ($pos) {
+            Shops::flush();
+
+            return Livewire::actingAs($u)->test($pos);
+        };
+
+        // Hidden until the admin shows it: SMS, phones.
+        $as($this->staff)->assertDontSee('Wallet SMS today')->assertSee('Wallet balance')->assertViewHas('phones', null)
+            ->set('drawer', 'sms')->assertSet('drawer', '')
+            ->call('openDetail', $tx->id)->assertDontSee('SECRETSMS');
+        $online = $as($this->owner)->assertSee('Wallet SMS today')->viewData('phones')->where('online', true)->count();
+        $as($this->owner)->assertSee($online . ' online')->assertSee((AgentDevice::where('status', AgentDevice::APPROVED)->count() - $online) . ' offline')
+            ->call('openDetail', $tx->id)->assertSee('SECRETSMS');
+
+        // Shops → What they see → Wallet SMS on.
+        Livewire::actingAs($this->owner)->test(\App\Livewire\Admin\Shops\ShopList::class)->call('openSees', $this->banani->id)
+            ->assertSet('sees.sms', false)->set('sees.sms', true)->call('saveSees')->assertHasNoErrors()
+            ->call('openSees', $this->banani->id)->assertSet('sees.sms', true)->assertSet('sees.gaps', false);
+
+        // Gaps: gone, also when asked for from the browser. The balance stays.
+        $as($this->staff)->assertDontSee('321.45')->assertSee('Wallet balance')->assertSee('Wallet SMS today')
+            ->set('drawer', 'gaps')->assertSet('drawer', '')->assertDontSee('321.45')
+            ->call('openDrawer', 'sms')->assertSet('drawer', 'sms')
+            ->call('openDetail', $tx->id)->assertSee('SECRETSMS');
+        $as($this->staff)->call('explainGap', $gap->id)->assertForbidden();
+        $as($this->owner)->assertSee('321.45')->call('openDrawer', 'gaps')->assertSet('drawer', 'gaps');
+    }
+
+    public function test_the_admin_hides_and_shows_each_thing_per_shop(): void
+    {
+        $this->give($this->rule([]));
+        $tx = $this->sell($this->staff, 1000);
+        $sim = AgentSimService::first();
+        $sim->update(['balance' => 45678.90]);
+        $tx->update(['commission' => 7.77, 'account_number' => '01700999888', 'response' => 'USSDSAID', 'proof_path' => 'proofs/x.jpg']);
+        \App\Models\BalanceCheck::create(['agent_sim_service_id' => $sim->id, 'reason' => 'gap', 'gap' => -321.45, 'status' => 'gap']);
+        \App\Models\SharedProof::create(['agent_sim_service_id' => $sim->id, 'text' => 'RECEIPTTEXT', 'status' => \App\Models\SharedProof::NEW]);
+        // item => [what the POS shows (with the details open), what the dashboard shows]
+        $marks = [
+            'sms' => ['Wallet SMS today', 'Wallet SMS to check'],
+            'gaps' => ['321.45', null],
+            'phones' => [' offline', '>Phones<'],
+            'balance' => ['45,678.90', '45,678.90'],
+            'receipts' => ['Wallet app screenshot <', null],
+            'sim' => ['01700999888</dd>', null],
+            'ussd' => ['USSDSAID', null],
+            'fund' => ['Fund <span class="font-semibold">', 'bx-coin-stack'],
+            'profit' => ['Your profit', 'Profit today'],
+        ];
+        $look = function (array $sees) use ($tx) {
+            $this->banani->refresh()->update(['settings' => ['sees' => $sees]]);
+            Shops::flush();
+
+            return [
+                Livewire::actingAs($this->staff)->test(\App\Livewire\Admin\Transactions\Pos::class)->call('openDetail', $tx->id)->html(),
+                preg_replace('/>\s+|\s+</', '$0', Livewire::actingAs($this->staff)->test(\App\Livewire\Admin\Dashboard\Dashboard::class)->assertOk()->html()),
+            ];
+        };
+        $all = array_fill_keys(array_keys(Shops::VISIBILITY), true);
+        $on = $look($all);
+        foreach ($marks as $item => $texts) {
+            $off = $look([$item => false] + $all);
+            foreach ($texts as $i => $text) {
+                if ($text !== null) {
+                    $this->assertStringContainsString($text, $on[$i], "$item shown, page $i");
+                    $this->assertStringNotContainsString($text, $off[$i], "$item hidden, page $i");
+                }
+            }
+            $this->assertStringNotContainsString('7.77', $on[0] . $off[0] . $off[1]);   // company commission: never
+        }
+
+        // All off: every page of theirs still opens; the Commission page is closed.
+        $look(array_fill_keys(array_keys($all), false));
+        $pages = [\App\Livewire\Admin\Transactions\History::class, \App\Livewire\Admin\Shops\CashDrawer::class];
+        foreach ($pages as $page) {
+            Livewire::actingAs($this->staff)->test($page)->assertOk()->assertDontSee('Commission');
+        }
+        Livewire::actingAs($this->staff)->test(Commissions::class)->assertForbidden();
+        Livewire::actingAs($this->staff)->test(\App\Livewire\Admin\Transactions\Pos::class)->call('openBalance', $sim->id)->assertForbidden();
+        $this->actingAs($this->staff)->get(route('admin.transactions.pos'))->assertOk()->assertDontSee(route('admin.shops.commission'));
+
+        // Staff can't change it, and the admin still sees everything.
+        Livewire::actingAs($this->staff)->test(\App\Livewire\Admin\Shops\ShopList::class)->assertForbidden();
+        Shops::flush();
+        Livewire::actingAs($this->owner)->test(\App\Livewire\Admin\Transactions\Pos::class)->assertSee('45,678.90')->assertSee('321.45')->assertSee('Wallet SMS today');
+        // The main shop: only what can be hidden from it is offered.
+        $this->assertSame(['cashout_number', 'phones'], array_keys(Shops::visibility(Shop::where('is_default', true)->sole())));
+    }
+
+    public function test_no_wallet_balance_or_commission_is_left_in_the_texts_the_other_shops_see(): void
+    {
+        $this->actingAs($this->staff);
+        foreach ([
+            'Cash Out Tk 500.00 successful. Fee Tk 0.00. Balance Tk 30,745.81. TrxID DL98L6NV5' => 'Cash Out Tk 500.00 successful. Fee Tk 0.00. TrxID DL98L6NV5',
+            'Cash-In Tk2,250.00 Comm:Tk5.25; A/C Balance: Tk18,308.44.TxnId: 679114279' => 'Cash-In Tk2,250.00 ; TxnId: 679114279',
+            'Done. Your new balance is  3,733.40 BDT. Transaction ID BD1' => 'Done. Transaction ID BD1',
+            'Done. Your new balance of product(s) EasyLoad:3192.50' => 'Done. ',
+            'Done. Your Main Sale balance is 2,844.90 BDT. Transaction 1' => 'Done. Transaction 1',
+            'Done. your account balance is TK 3430.20.' => 'Done. ',
+            'সফল। ব্যালেন্স EasyLoad: 3292.05 টাকা।' => 'সফল। ।',
+            "Balance doesn't add up: was ৳900.00, +৳50.00 should be about ৳950.00, SMS says ৳957.77 · Other reason" => "Balance doesn't add up · Other reason",
+            'Insufficient balance. Dial *247# now' => 'Insufficient balance. Dial *247# now',
+        ] as $sms => $shown) {
+            $this->assertSame($shown, Transaction::withoutCommission($sms));
+        }
+    }
+
+    public function test_the_other_shops_profit_is_their_commission_and_the_wallets_profit_is_the_admins(): void
+    {
+        $this->give($this->rule([]));
+        $manager = User::factory()->create();
+        $manager->assignRole('employee');
+        $manager->panels()->attach(1);
+        $manager->shops()->attach($this->banani->id, ['role' => 'manager']);
+
+        $tx = $this->sell($this->staff, 1000);   // the shop gets ৳2
+        $this->banani->update(['settings' => ['sees' => ['sms' => true]]]);
+        $tx->update(['commission' => 7.77, 'charged' => 1010, 'fee' => 5, 'sms_body' => "Cash In Tk 1,000.00.\nComm: Tk 7.77\nBalance: Tk 900.00", 'response' => 'Sent. Your new balance is 900.00 TK. Thank you',
+            'balance_before' => 1892.23, 'balance_after' => 900]);
+
+        $page = fn (User $u, string $class) => Livewire::actingAs($u)->test($class);
+        foreach ([$this->staff, $manager] as $u) {
+            \App\Services\Shops\Shops::flush();
+            $this->actingAs($u);
+            // ৳2 commission + ৳10 extra from the customer − ৳5 wallet fee (their fund paid it).
+            $this->assertSame(['charges' => 10.0, 'commission' => 2.0, 'fees' => 5.0, 'profit' => 7.0], \App\Services\Transactions\TodayStats::profit());
+            $this->assertSame(7.0, $tx->fresh()->shownProfit());
+            $page($u, \App\Livewire\Admin\Dashboard\Dashboard::class)->assertSee('Charges ৳10.00 + commission ৳2.00 − fees ৳5.00')->assertDontSee('7.77');
+            $page($u, \App\Livewire\Admin\Transactions\Pos::class)->assertSee('Service charge ৳10.00 + commission ৳2.00 − fees ৳5.00')->assertDontSee('7.77')
+                ->call('openDetail', $tx->id)->assertSee('Your commission')->assertSee('Your profit')->assertSee('Cash In Tk 1,000.00.')->assertSee('Thank you')
+                ->assertDontSee('Balance before')->assertDontSee('Tk 900.00')->assertDontSee('900.00 TK')->assertDontSee('1,892.23')->assertDontSee('7.77');
+            $page($u, \App\Livewire\Admin\Transactions\History::class)->assertSee('comm +৳2.00')->assertViewHas('totals', fn ($t) => $t['commission'] === 2.0)->assertDontSee('7.77');
+        }
+
+        // The admin, and the people of the main shop / the admin's own shop: what the wallets earned.
+        \App\Services\Shops\Shops::flush();
+        $this->actingAs($this->owner);
+        \App\Services\Shops\Shops::choose($this->banani->id);
+        $this->assertSame(12.77, \App\Services\Transactions\TodayStats::profit()['profit']);
+        $page($this->owner, \App\Livewire\Admin\Transactions\History::class)->assertSee('7.77')->call('openDetail', $tx->id)->assertSee('12.77')->assertSee('Shop commission')->assertSee('Balance before')->assertSee('Balance: Tk 900.00');
+        $this->banani->update(['settings' => ['own_shop' => true]]);
+        \App\Services\Shops\Shops::flush();
+        $this->actingAs($this->staff);
+        $this->assertSame(12.77, \App\Services\Transactions\TodayStats::profit()['profit']);
     }
 }

@@ -5,8 +5,8 @@
         <div class="min-w-0">
             <p class="text-sm font-semibold text-gray-800">Require device approval</p>
             <p class="text-xs text-gray-400 mt-0.5">
-                When on, users can sign in (website, admin panel, Android app) only from devices you approved for them.
-                Superadmins are never blocked.
+                When on, a device you did not approve opens nothing: no page, no login, no app. Superadmins too.
+                Approve না করলে সেই device এ কিছুই খুলবে না।
             </p>
         </div>
         @can('device_access.manage')
@@ -75,8 +75,8 @@
                                 @endif
                             </td>
                             <td class="px-5 py-3">
-                                <span class="block text-sm text-gray-700">{{ $request->user?->name ?? '—' }}</span>
-                                <span class="block text-xs text-gray-400">{{ $request->user?->email }}</span>
+                                <span class="block text-sm text-gray-700">{{ $request->user?->name ?? $request->request_meta['name'] ?? $request->device?->user?->name ?? '—' }}</span>
+                                <span class="block text-xs text-gray-400">{{ $request->user?->email ?? 'Whole browser' }}</span>
                             </td>
                             <td class="px-5 py-3">
                                 @if ($request->device)
@@ -121,7 +121,7 @@
                                         @endif
                                         @if ($request->status === 'approved')
                                             <button type="button"
-                                                @click="Swal.fire({ title: 'Revoke access?', text: 'The user is signed out on this device and cannot sign in from it again.', input: 'text', inputPlaceholder: 'Reason (optional)', icon: 'warning', showCancelButton: true, confirmButtonColor: '#ef4444', confirmButtonText: 'Revoke' })
+                                                @click="Swal.fire({ title: 'Revoke access?', text: 'Nothing opens on this device any more.', input: 'text', inputPlaceholder: 'Reason (optional)', icon: 'warning', showCancelButton: true, confirmButtonColor: '#ef4444', confirmButtonText: 'Revoke' })
                                                     .then(r => { if (r.isConfirmed) $wire.revoke({{ $request->id }}, r.value || null) })"
                                                 class="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-red-600 bg-red-50 rounded-lg hover:bg-red-100 transition">
                                                 <i class="bx bx-block"></i> Revoke
@@ -136,7 +136,7 @@
                             <td colspan="6" class="px-5 py-16 text-center">
                                 <i class="bx bx-shield-quarter text-4xl text-gray-300"></i>
                                 <p class="text-sm font-semibold text-gray-700 mt-2">No {{ $status }} requests</p>
-                                <p class="text-xs text-gray-400 mt-0.5">A request is filed the first time someone signs in from a new browser or app install.</p>
+                                <p class="text-xs text-gray-400 mt-0.5">A new browser or app shows here when it asks for approval.</p>
                             </td>
                         </tr>
                     @endforelse

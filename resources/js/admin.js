@@ -252,3 +252,4 @@ window.Chart = Chart;
 
 // USSD steps editor (Library + action form) ================
 import './steps-editor';
+import './rules-editor';

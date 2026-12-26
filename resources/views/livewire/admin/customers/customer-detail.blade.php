@@ -32,10 +32,13 @@
                     <i class="bx bx-edit"></i> Edit
                 </a>
             @endcan
-            <div class="w-full grid grid-cols-3 gap-2 text-center">
+            @php $noProfit = \App\Services\Shops\Shops::hides('profit'); @endphp
+            <div class="w-full grid {{ $noProfit ? 'grid-cols-2' : 'grid-cols-3' }} gap-2 text-center">
                 <div class="rounded-xl bg-gray-50 py-2"><p class="text-[11px] text-gray-400">Done</p><p class="text-sm font-semibold text-gray-800">{{ number_format($totals['count']) }}</p></div>
                 <div class="rounded-xl bg-gray-50 py-2"><p class="text-[11px] text-gray-400">Sent · Received</p><p class="text-sm font-semibold text-gray-800">{{ $tk($totals['out']) }} · <span class="text-emerald-600">{{ $tk($totals['in']) }}</span></p></div>
-                <div class="rounded-xl bg-gray-50 py-2"><p class="text-[11px] text-gray-400">Our profit</p><p class="text-sm font-semibold text-indigo-600">{{ $tk($totals['profit']) }}</p></div>
+                @unless ($noProfit)
+                <div class="rounded-xl bg-gray-50 py-2"><p class="text-[11px] text-gray-400">{{ \App\Services\Shops\Shops::walletProfitHidden() ? 'Your profit' : 'Our profit' }}</p><p class="text-sm font-semibold text-indigo-600">{{ $tk($totals['profit']) }}</p></div>
+                @endunless
             </div>
         </div>
 
@@ -192,7 +195,7 @@
             @else
                 <div class="divide-y divide-gray-100">
                     @forelse ($transactions as $t)
-                        @php $profit = $t->profit(); @endphp
+                        @php $profit = $noProfit ? null : $t->shownProfit(); @endphp
                         <div wire:key="t-{{ $t->id }}" class="flex items-center gap-3 px-4 py-2.5">
                             <i class="bx {{ $t->direction === '+' ? 'bx-down-arrow-alt text-emerald-500' : 'bx-up-arrow-alt text-gray-400' }} text-xl"></i>
                             <div class="min-w-0 flex-1">
@@ -204,7 +207,7 @@
                                 <p class="text-[11px]">
                                     <span class="px-1.5 rounded {{ \App\Models\Transaction::statusColor($t->status) }}">{{ \App\Models\Transaction::statusLabel($t->status) }}</span>
                                     @if ($t->payment_status === 'due') <span class="px-1.5 rounded bg-red-100 text-red-600">due</span> @endif
-                                    @if ($profit !== null) <span class="text-indigo-500">+{{ number_format($profit, 2) }}</span> @endif
+                                    @if ($profit !== null) <span class="{{ $profit < 0 ? 'text-red-500' : 'text-indigo-500' }}">{{ $profit < 0 ? '−' : '+' }}{{ number_format(abs($profit), 2) }}</span> @endif
                                 </p>
                             </div>
                         </div>

@@ -157,15 +157,76 @@ class Shops
     }
 
     /**
+     * What the admin can hide from / show to a shop's people (Shops → "What
+     * they see"): key => [label, hint, shown unless changed, for whom]. For
+     * whom: others = not the main shop or the admin's own; not_own = not the
+     * admin's own; staff = every shop. What the wallets earn (company
+     * commission) is not here: the other shops never see it.
+     */
+    public const VISIBILITY = [
+        'sms' => ['Wallet SMS', 'SMS list on the POS and the SMS inside a transaction', false, 'others'],
+        'gaps' => ['Balance gaps', "\"Balance doesn't add up\" list on the POS", false, 'others'],
+        'cashout_number' => ['Cash out numbers', 'Hidden: the customer must say the last 3 digits before it is settled', false, 'not_own'],
+        'phones' => ['Phones online / offline', 'How many phones are connected (POS, Dashboard)', false, 'staff'],
+        'balance' => ['Wallet balances', 'bKash, Nagad … balance on the POS and Dashboard', true, 'others'],
+        'receipts' => ['Receipts & screenshots', 'Wallet app receipts shared from the phones', true, 'others'],
+        'sim' => ['Our number & phone', 'Which SIM / phone did it, in lists and details', true, 'others'],
+        'ussd' => ['Phone (USSD) answers', 'What the phone read on the screen, in transaction details', true, 'others'],
+        'fund' => ['Fund', 'What the shop can still send (POS, Dashboard, Cash drawer)', true, 'others'],
+        'profit' => ['Their profit & commission', "The shop's own commission and extra charge, and the Commission page", true, 'others'],
+    ];
+
+    /** Is this hidden from the signed-in user in the shop they work in? The admin sees everything. */
+    public static function hides(string $item, ?User $user = null): bool
+    {
+        [, , $default, $for] = static::VISIBILITY[$item];
+        $user ??= auth()->user();
+        $shop = static::current();
+        if ($user === null || static::seesAll($user) || ! static::canHide($for, $shop)) {
+            return false;
+        }
+
+        return ! ($shop?->settings['sees'][$item] ?? $default);
+    }
+
+    /** @return array<string, array{0: string, 1: string, 2: bool}> what can be hidden from this shop => [label, hint, shown now] */
+    public static function visibility(Shop $shop): array
+    {
+        return collect(static::VISIBILITY)
+            ->filter(fn ($v) => static::canHide($v[3], $shop))
+            ->map(fn ($v, $key) => [$v[0], $v[1], (bool) ($shop->settings['sees'][$key] ?? $v[2])])
+            ->all();
+    }
+
+    protected static function canHide(string $for, ?Shop $shop): bool
+    {
+        return match ($for) {
+            'staff' => true,
+            'not_own' => ! FundBook::isOwnShop($shop),
+            default => ! FundBook::isOwnShop($shop) && ! $shop?->is_default,
+        };
+    }
+
+    /**
      * The other shops don't see whose number a cash out came from until the
-     * customer tells them (Transaction::hidesNumber). The owner and the
-     * admin's own shop see it.
+     * customer tells them (Transaction::hidesNumber), unless the admin lets
+     * them. The owner and the admin's own shop see it.
      */
     public static function numbersHidden(?User $user = null): bool
     {
+        return static::hides('cashout_number', $user);
+    }
+
+    /**
+     * What the wallets earn (commission, charges − fees) is the admin's. The
+     * other shops' profit is the commission the admin gives them; the main
+     * shop and the admin's own shop see it like the admin.
+     */
+    public static function walletProfitHidden(?User $user = null): bool
+    {
         $user ??= auth()->user();
 
-        return $user !== null && ! static::seesAll($user) && ! FundBook::isOwnShop(static::current());
+        return $user !== null && ! static::seesAll($user) && static::canHide('others', static::current());
     }
 
     /** Lists: only the shop being looked at (nothing when all). */

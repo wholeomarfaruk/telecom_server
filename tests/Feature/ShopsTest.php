@@ -266,7 +266,7 @@ class ShopsTest extends TestCase
         $this->assertSame([-1000.0, 1000.0], [$this->drawer($this->banani), $this->drawer($this->main)]);
 
         // Staff: expense yes, owner took / transfer no.
-        $page = Livewire::actingAs($this->staff)->test(CashDrawer::class)->assertSee('Banani')->assertDontSeeHtml("openEntry('owner_out')");
+        $page = Livewire::actingAs($this->staff)->test(CashDrawer::class)->assertSee('Banani')->assertDontSeeHtml('openEntry(&#039;owner_out&#039;)');
         $page->call('openEntry', 'owner_out')->assertSet('entryType', 'expense')
             ->set('entryType', 'owner_out')->set('entryAmount', '500')->set('entryPin', '1234')->call('saveEntry')->assertHasErrors('entryPin');
         $page->set('entryType', 'expense')->set('entryAmount', '80')->set('entryNote', 'Pen')->set('entryPin', '1234')->call('saveEntry')->assertHasNoErrors();
@@ -280,14 +280,33 @@ class ShopsTest extends TestCase
         Livewire::actingAs($this->staff)->test(CashDrawer::class)
             ->call('openCount')
             ->set('notes.1000', '1')->set('notes.500', '1')->set('notes.100', '2')
-            ->assertSee('Matches')
+            ->assertSee('Matched')
             ->set('countPin', '1234')->call('saveCount')->assertHasNoErrors();
         $this->assertSame(['1000' => 1, '500' => 1, '100' => 2], CashClosing::sole()->summary['notes']);
     }
 
+    public function test_cash_page_says_where_the_cash_came_from_and_what_to_do(): void
+    {
+        $page = Livewire::actingAs($this->staff)->test(CashDrawer::class)->assertSee('What is this page for?')->assertSeeHtml('{ help: false }')->assertSee('Not counted today')
+            ->assertSee('Not in the drawer')->assertSee('Fund')->assertSee('Commission this month');
+        $book = app(CashBook::class);
+        $book->add($this->banani, 'opening', 1000, null, $this->staff, '1234');
+        $book->add($this->banani, 'expense', 150, 'Tea', $this->staff, '1234');
+        $this->service()->send($this->request($this->staff, 500), $this->staff, '1234', 'paid');
+        $page->call('$refresh')->assertSee('৳1,350.00')->assertSee('+৳1,500.00')->assertSee('−৳150.00')->assertSee('Customer paid')
+            ->call('showType', 'expense')->assertViewHas('rows', fn ($r) => $r->count() === 1)
+            ->call('openCount')->set('countTotal', '1300')->assertSee('৳50.00 short')
+            ->set('countNote', 'Lost')->set('countPin', '1234')->call('saveCount')->assertHasNoErrors()
+            ->assertDontSee('Not counted today')->assertSee('৳1,300.00');
+    }
+
     public function test_owner_sees_every_drawer_and_manages_shops_and_staff(): void
     {
-        Livewire::actingAs($this->owner)->test(CashDrawer::class)->assertSee('Main shop')->assertSee('Banani')->assertSee('Pick a shop');
+        Livewire::actingAs($this->owner)->test(CashDrawer::class)->assertSee('Main shop')->assertSee('Banani')->assertSee('Cash in all shops')
+            ->call('openShop', $this->banani->id)->assertRedirect(route('admin.cash.index'));
+        $this->assertSame($this->banani->id, Shops::id());
+        Livewire::test(CashDrawer::class)->assertSeeHtml('openEntry(&#039;owner_out&#039;)')->assertSee('Cash in drawer now');
+        Shops::choose(Shops::ALL);
 
         $newbie = User::factory()->create(['name' => 'Newbie Staff']);
         $newbie->panels()->attach(1);
@@ -573,12 +592,14 @@ class ShopsTest extends TestCase
     public function test_another_shop_sees_the_cash_out_but_not_the_number_until_the_customer_says_it(): void
     {
         $tx = $this->hiddenCashOut();
+        // This shop may see the wallet SMS (hidden unless the admin allows it): still without the number.
+        Shop::all()->each(fn ($s) => $s->update(['settings' => array_merge($s->settings ?? [], ['sees' => ['sms' => true]])]));
         $this->actingAs($this->staff);
 
         $page = Livewire::test(Pos::class)->set('tab', 'cashout')
             ->assertSee('1,000.00')->assertSee('bKash')->assertSee(local_time($tx->created_at)->format('h:i A'))
             ->assertDontSee('01911000222')->assertDontSee('Karim')
-            ->call('openDrawer', 'sms')->assertDontSee('01911000222')->call('openDrawer', 'cashout')->assertDontSee('01911000222')
+            ->call('openDrawer', 'sms')->assertSet('drawer', 'sms')->assertDontSee('01911000222')->call('openDrawer', 'cashout')->assertDontSee('01911000222')
             ->call('openDetail', $tx->id)->assertSee('COHIDE1')->assertDontSee('01911000222')->assertDontSee('Karim')->call('closeDetail')
             ->call('openSaveNumber', $tx->id)->assertSet('numModal', false)
             ->call('openAction', $tx->id, 'done')->assertSet('newCustomerPhone', '')->assertSet('actProfileId', null);

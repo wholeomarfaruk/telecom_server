@@ -126,6 +126,36 @@ class Transaction extends Model
         return round($this->direction === '+' ? (float) $this->amount - (float) $this->charged : (float) $this->charged - (float) $this->amount, 2);
     }
 
+    /** What the shop got from the admin for this one (CommissionBook). */
+    public function shopCommissions(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(CommissionEntry::class)->where('type', CommissionEntry::EARN);
+    }
+
+    /**
+     * The profit the signed-in user may see: the admin's (with what the wallet
+     * gave), or the shop's own: its commission + the extra it took from the
+     * customer − the wallet's fee, which its fund paid.
+     */
+    public function shownProfit(): ?float
+    {
+        if (! \App\Services\Shops\Shops::walletProfitHidden()) {
+            return $this->profit();
+        }
+        $commission = round((float) $this->shopCommissions->sum('amount'), 2);
+        if ($commission == 0.0 && $this->charged === null && ! $this->shopFee()) {
+            return null;
+        }
+
+        return round($commission + (float) $this->serviceCharge() - $this->shopFee(), 2);
+    }
+
+    /** The wallet's fee as the shop's fund paid it (FundBook: money out only). */
+    public function shopFee(): float
+    {
+        return $this->direction === '-' ? (float) $this->fee : 0.0;
+    }
+
     /** Service charge + commission − fee the wallet took from us. */
     public function profit(): ?float
     {
@@ -189,11 +219,34 @@ class Transaction extends Model
     /** A text about this transaction (SMS, history …) with the number taken out if it is hidden. */
     public function shownText(?string $text): ?string
     {
+        $text = self::withoutCommission($text);
         if (! filled($text) || ! $this->hidesNumber()) {
             return $text;
         }
 
         return self::withoutNumbers(str_replace([(string) $this->customer_number, $this->numberDigits()], self::HIDDEN_NUMBER, $text));
+    }
+
+    /**
+     * An SMS as the other shops see it: without what the wallet gave us
+     * ("Comm: Tk 2.00"), and without the wallet's balance, which gives it away.
+     */
+    public static function withoutCommission(?string $text): ?string
+    {
+        if (! filled($text) || ! \App\Services\Shops\Shops::walletProfitHidden()) {
+            return $text;
+        }
+        $money = '(?:(?:Tk\.?|BDT|Taka|৳)\s*)?[\d,]+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?(?:\s*(?:Tk|BDT|Taka|টাকা)(?!\w))?\.?[ \t]*';
+
+        if (\App\Services\Shops\Shops::hides('balance')) {
+            $text = preg_replace('/Low balance \([^)]*\)/u', 'Low balance', $text);   // ServiceRouter tells what is left
+        }
+
+        return preg_replace([
+            '/\bComm(?:ission)?\s*(?:of\s*)?:?\s*' . $money . '/iu',
+            '/(Balance doesn\'t add up)\s*:.*?SMS says ৳-?[\d,]+(?:\.\d+)?/iu',   // SmsGuard spells the balances out
+            '/(?:\b(?:your|new|current|main|sale|product|account|available|a\/c)\s+)*(?:\bBal(?:ance)?|ব্যালেন্স)(?:\s*(?::|=|\bis\b|\bnow\b|হল|হলো|\bof\s+product\(s\)|\b(?:EasyLoad|eTopUP)\b))*\s*' . $money . '/iu',
+        ], ['', '$1', ''], $text);
     }
 
     /** Any mobile / wallet number in a text → dots. */

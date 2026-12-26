@@ -74,48 +74,107 @@ class DeviceAccessAndAgentTest extends TestCase
     protected function approvedAppToken(User $user, array $device): string
     {
         $this->appLogin($user, $device)->assertForbidden();
-        app(DeviceApprovalService::class)->approve(DeviceApproval::sole(), $this->admin());
+        app(DeviceApprovalService::class)->approve(DeviceApproval::whereNotNull('user_id')->sole(), $this->admin());
 
         return $this->appLogin($user, $device)->assertOk()->json('token');
     }
 
     // ── Gate 1: web ─────────────────────────────────────────────────────
 
-    public function test_web_login_from_new_device_files_request_and_is_refused_until_approved(): void
+    /** A request from one browser (its cookie). */
+    protected function browser(string $cookie): static
     {
-        $user = $this->staff();
-        $cookie = (string) Str::uuid();
+        $this->app['auth']->forgetGuards();
 
-        $this->withHeader('User-Agent', self::CHROME)->withUnencryptedCookie('device_fingerprint', $cookie)
-            ->post('/login', ['email' => $user->email, 'password' => 'secret-pass'])
-            ->assertSessionHasErrors('email');
-        $this->assertGuest();
-
-        $approval = DeviceApproval::sole();
-        $this->assertSame(DeviceApproval::PENDING, $approval->status);
-        $this->assertSame($user->id, $approval->user_id);
-        $this->assertStringContainsString('access request', session('errors')->first('email'));
-
-        app(DeviceApprovalService::class)->approve($approval, $this->admin());
-
-        $this->withHeader('User-Agent', self::CHROME)->withUnencryptedCookie('device_fingerprint', $cookie)
-            ->post('/login', ['email' => $user->email, 'password' => 'secret-pass'])
-            ->assertSessionHasNoErrors();
-        $this->assertAuthenticatedAs($user);
-        $this->assertSame(1, DeviceApproval::count(), 'the same request is reused');
+        return $this->flushSession()->withHeader('User-Agent', self::CHROME)->withUnencryptedCookie('device_fingerprint', $cookie);
     }
 
-    public function test_superadmin_is_never_gated(): void
+    /** Some browser of the admin is approved already, as on a site in use. */
+    protected function approvedBrowser(): string
     {
-        $admin = User::factory()->create(['password' => bcrypt('secret-pass')]);
-        $admin->assignRole('superadmin');
+        $device = Device::create(['fingerprint' => $cookie = (string) Str::uuid(), 'user_agent' => self::CHROME]);
+        app(DeviceApprovalService::class)->approveBrowser($device, null);
 
-        $this->withHeader('User-Agent', self::CHROME)
-            ->post('/login', ['email' => $admin->email, 'password' => 'secret-pass'])
-            ->assertSessionHasNoErrors();
+        return $cookie;
+    }
 
+    public function test_an_unapproved_browser_opens_nothing_until_an_admin_approves_it(): void
+    {
+        $this->approvedBrowser();
+        $admin = $this->admin();
+        $admin->update(['password' => bcrypt('secret-pass')]);
+        $new = (string) Str::uuid();
+
+        // No page, no login, superadmin or not.
+        foreach (['/', '/login', '/admin/login', '/admin/dashboard', '/site', '/forgot-password'] as $url) {
+            $page = $this->browser($new)->get($url);
+            $page->isRedirect() ? $this->browser($new)->get($page->headers->get('Location'))->assertForbidden() : $page->assertForbidden()->assertSee('Ask for approval');
+        }
+        $this->browser($new)->post('/login', ['email' => $admin->email, 'password' => 'secret-pass'])->assertForbidden();
+        $this->assertGuest();
+        $this->browser($new)->actingAs($admin)->get('/admin/dashboard')->assertForbidden();   // a session left on it
+        $this->browser($new)->postJson('/face/frame')->assertUnauthorized();
+        $this->withHeader('User-Agent', 'curl/8.4.0')->get('/login')->assertForbidden();
+        $this->assertSame(0, DeviceApproval::where('status', 'pending')->count(), 'visitors alone fill no list');
+
+        // It asks; the admin sees who, and approves.
+        $this->browser($new)->post('/device-access', ['name' => 'Rahim Mirpur'])->assertRedirect('/');
+        $approval = DeviceApproval::where('status', 'pending')->sole();
+        $this->assertNull($approval->user_id);
+        $this->assertStringContainsString('Rahim Mirpur', $admin->notifications()->latest()->first()->data['message']);
+        $this->browser($new)->get('/login')->assertForbidden()->assertSee('#' . $approval->id);
+        Livewire::actingAs($admin)->test(AccessRequests::class)->assertSee('Rahim Mirpur')->call('approve', $approval->id);
+
+        $this->browser($new)->get('/login')->assertOk();
+        $this->browser($new)->post('/login', ['email' => $admin->email, 'password' => 'secret-pass', 'panel' => 'admin'])->assertSessionHasNoErrors();
         $this->assertAuthenticatedAs($admin);
-        $this->assertSame(0, DeviceApproval::count());
+
+        // Revoked: closed again at once, and asking again changes nothing.
+        app(DeviceApprovalService::class)->revoke($approval->fresh(), $admin);
+        $this->browser($new)->actingAs($admin)->get('/admin/dashboard')->assertForbidden()->assertDontSee('Ask for approval');
+        $this->assertGuest();
+
+        // Approved straight in the database (migration, server command): opens at once, no old "no" remembered.
+        $approval->fresh()->update(['status' => DeviceApproval::APPROVED]);
+        $this->browser($new)->get('/login')->assertOk();
+        app(DeviceApprovalService::class)->revoke($approval->fresh(), $admin);
+        $this->browser($new)->post('/device-access', ['name' => 'Rahim'])->assertRedirect('/');
+        $this->assertSame(DeviceApproval::REVOKED, $approval->fresh()->status);
+    }
+
+    public function test_the_first_browser_of_a_fresh_install_is_the_superadmins(): void
+    {
+        $admin = $this->admin();
+        $admin->update(['password' => bcrypt('secret-pass')]);
+        $user = $this->staff();
+
+        $this->browser((string) Str::uuid())->get('/admin/login')->assertOk();
+        $this->browser((string) Str::uuid())->post('/login', ['email' => $user->email, 'password' => 'secret-pass'])->assertSessionHasErrors('email');
+        $this->assertGuest();
+
+        $first = (string) Str::uuid();
+        $this->browser($first)->post('/login', ['email' => $admin->email, 'password' => 'secret-pass', 'panel' => 'admin'])->assertSessionHasNoErrors();
+        $this->assertAuthenticatedAs($admin);
+        $this->assertSame(1, DeviceApproval::whereNull('user_id')->where('status', 'approved')->count());
+        $this->browser((string) Str::uuid())->get('/admin/login')->assertForbidden();
+    }
+
+    public function test_admin_cannot_lock_out_their_own_browser(): void
+    {
+        $cookie = $this->approvedBrowser();
+        $approval = DeviceApproval::sole();
+        request()->attributes->set('device', Device::where('fingerprint', $cookie)->sole());
+
+        $this->actingAs($this->admin());
+        $component = new AccessRequests();
+        $component->revoke($approval->id);
+        $this->assertSame(DeviceApproval::APPROVED, $approval->fresh()->status);
+
+        // The way back in from the server.
+        $approval->update(['status' => 'pending']);
+        $this->artisan('devices:approve')->assertOk();
+        $this->artisan('devices:approve', ['request' => $approval->id])->assertOk();
+        $this->assertSame(DeviceApproval::APPROVED, $approval->fresh()->status);
     }
 
     public function test_approval_switch_off_lets_any_device_in(): void
@@ -135,6 +194,7 @@ class DeviceAccessAndAgentTest extends TestCase
         $cookie = (string) Str::uuid();
         $this->withHeader('User-Agent', self::CHROME)->withUnencryptedCookie('device_fingerprint', $cookie)->get('/site');
         $device = Device::sole();
+        app(DeviceApprovalService::class)->approveBrowser($device, null);
         $approval = DeviceApproval::create(['device_id' => $device->id, 'user_id' => $user->id, 'status' => DeviceApproval::REVOKED]);
 
         $this->actingAs($user)->withHeader('User-Agent', self::CHROME)->withUnencryptedCookie('device_fingerprint', $cookie)
@@ -210,7 +270,7 @@ class DeviceAccessAndAgentTest extends TestCase
         $user = $this->staff();
         $token = $this->approvedAppToken($user, $this->appDevice());
 
-        app(DeviceApprovalService::class)->revoke(DeviceApproval::sole(), $this->admin());
+        app(DeviceApprovalService::class)->revoke(DeviceApproval::whereNotNull('user_id')->sole(), $this->admin());
 
         $this->assertSame(0, PersonalAccessToken::count());
         $this->withToken($token)->getJson('/api/app/me')->assertUnauthorized();
@@ -338,6 +398,7 @@ class DeviceAccessAndAgentTest extends TestCase
 
     public function test_admin_pages_render(): void
     {
+        $this->withHeader('User-Agent', self::CHROME)->withUnencryptedCookie('device_fingerprint', $this->approvedBrowser());
         $admin = $this->admin();
         $token = $this->approvedAppToken($this->staff(), $this->appDevice());
         $this->withToken($token)->postJson('/api/phone/register', ['nickname' => 'Counter phone', 'sims' => [['slot' => 1, 'number' => '01711000001']]]);

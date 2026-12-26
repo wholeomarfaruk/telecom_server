@@ -5,7 +5,10 @@ namespace App\Livewire\Admin\Shops;
 use App\Models\CashClosing;
 use App\Models\CashEntry;
 use App\Models\Shop;
+use App\Models\Transaction;
 use App\Services\Shops\CashBook;
+use App\Services\Shops\CommissionBook;
+use App\Services\Shops\FundBook;
 use App\Services\Shops\Shops;
 use App\Services\Transactions\ActionPin;
 use App\Services\Transactions\TransactionException;
@@ -25,6 +28,24 @@ class CashDrawer extends Component
 
     /** Bangladeshi notes and coins, for counting. */
     public const NOTES = [1000, 500, 200, 100, 50, 20, 10, 5, 2, 1];
+
+    /**
+     * What each line is, in the words of the counter (this page is for shop
+     * staff): [name, what it means]. The books keep CashEntry::TYPES.
+     */
+    public const WORDS = [
+        'sale' => ['Customer paid', 'Recharge, send money, cash in, bill'],
+        'payout' => ['Cash out paid', 'Customer কে হাতে দেওয়া টাকা'],
+        'khata' => ['Khata money', 'বাকি শোধ বা জমা'],
+        'expense' => ['Shop expense', 'চা, রিকশা, ভাড়া, কাগজ'],
+        'owner_in' => ['Owner added cash', 'মালিক drawer এ টাকা রাখলে'],
+        'owner_out' => ['Owner took cash', 'মালিক drawer থেকে টাকা নিলে'],
+        'transfer_in' => ['From another shop', 'অন্য দোকানের পাঠানো cash'],
+        'transfer_out' => ['Sent to another shop', 'এই drawer থেকে অন্য দোকানে'],
+        'opening' => ['Opening cash', 'হিসাব শুরুর সময় drawer এ যা ছিল'],
+        'short_over' => ['Count short / extra', 'গুনে যা মেলেনি'],
+        'adjust' => ['Correction', 'লিখতে ভুল হলে কমানো বা বাড়ানো'],
+    ];
 
     #[Url(except: '')] public string $type = '';
     #[Url(except: '')] public string $date = '';
@@ -78,6 +99,21 @@ class CashDrawer extends Component
         abort_unless(auth()->user()->can('cash.manage'), 403);
     }
 
+    /** Owner, all shops: open one shop's drawer. */
+    public function openShop(int $id): mixed
+    {
+        Shops::choose($id);
+
+        return $this->redirectRoute('admin.cash.index', navigate: true);
+    }
+
+    public function showType(string $type): void
+    {
+        $this->type = array_key_exists($type, CashEntry::TYPES) ? $type : '';
+        $this->date = '';
+        $this->resetPage();
+    }
+
     /** Owner money in / out and transfers between shops: owners only. */
     protected function ownerTypes(): array
     {
@@ -114,7 +150,7 @@ class CashDrawer extends Component
             return;
         }
         $this->entryModal = false;
-        $this->dispatch('toast', ['type' => 'success', 'message' => CashEntry::TYPES[$this->entryType] . ' saved']);
+        $this->dispatch('toast', ['type' => 'success', 'message' => self::WORDS[$this->entryType][0] . ' · Saved']);
     }
 
     public function openTransfer(): void
@@ -140,7 +176,7 @@ class CashDrawer extends Component
             return;
         }
         $this->transferModal = false;
-        $this->dispatch('toast', ['type' => 'success', 'message' => 'Cash sent to ' . $to->name]);
+        $this->dispatch('toast', ['type' => 'success', 'message' => 'Sent to ' . $to->name]);
     }
 
     public function openCount(): void
@@ -187,8 +223,8 @@ class CashDrawer extends Component
         $this->countModal = false;
         $diff = (float) $closing->difference;
         $this->dispatch('toast', ['type' => abs($diff) < 0.01 ? 'success' : 'warning', 'message' => abs($diff) < 0.01
-            ? 'Drawer matches · ৳' . number_format($counted, 2)
-            : 'Saved · cash ' . ($diff < 0 ? 'short' : 'over') . ' ৳' . number_format(abs($diff), 2)]);
+            ? 'Matched · ৳' . number_format($counted, 2)
+            : 'Saved · ৳' . number_format(abs($diff), 2) . ($diff < 0 ? ' short' : ' extra')]);
     }
 
     protected function dayRange(): ?array
@@ -215,6 +251,19 @@ class CashDrawer extends Component
         ])->all();
     }
 
+    /** The shop's money that is not in the drawer, so the two are not mixed up. */
+    protected function otherMoney(Shop $shop): array
+    {
+        $waiting = Transaction::cashOuts()->inShop()->where('status', Transaction::UNSETTLED);
+
+        return [
+            'fund' => app(FundBook::class)->available($shop),
+            'commission' => app(CommissionBook::class)->earnedSince(Carbon::now(site_timezone())->startOfMonth()->utc())[$shop->id] ?? 0.0,
+            'waiting' => (float) (clone $waiting)->sum('amount'),
+            'waitingCount' => $waiting->count(),
+        ];
+    }
+
     public function render(CashBook $book): mixed
     {
         $shop = Shops::current();
@@ -235,6 +284,8 @@ class CashDrawer extends Component
             'closings' => $shop ? CashClosing::where('shop_id', $shop->id)->with('user:id,name')->latest('id')->limit(10)->get() : collect(),
             'otherShops' => $shop ? Shop::active()->whereKeyNot($shop->id)->orderBy('name')->get(['id', 'name']) : collect(),
             'manualTypes' => collect(CashEntry::MANUAL)->keys()->filter(fn ($t) => $this->typeAllowed($t))->values(),
+            'today' => local_today(),
+            'money' => $shop ? $this->otherMoney($shop) : null,
             'canOwner' => Shops::seesAll(auth()->user()),
             'hasPin' => app(ActionPin::class)->isSet(auth()->user()),
             'countSum' => $this->countModal ? $this->counted() : null,

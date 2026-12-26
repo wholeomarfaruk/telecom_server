@@ -23,7 +23,7 @@ class PermissionSeeder extends Seeder
         ];
         foreach ($roles as $role) {
             // Role::create(['name' => $role]);
-            Role::updateOrCreate(['name' => $role]);
+            Role::firstOrCreate(['name' => $role]);
         }
 
         //permissions
@@ -123,18 +123,30 @@ class PermissionSeeder extends Seeder
             ['id' => 64, 'name' => 'cash.view'],     // the shop's cash drawer
             ['id' => 65, 'name' => 'cash.manage'],   // expenses, owner in / out, transfers, count the drawer
 
+            //settings pages
+            ['id' => 66, 'name' => 'site_settings.manage'],  // site settings, countries, genders, currencies, languages
+            ['id' => 67, 'name' => 'activity_log.view'],
+            ['id' => 68, 'name' => 'upload.manage'],         // the Uploads page (all files)
+
         ];
         foreach ($permissions as $permission) {
             // Permission::create(['name' => $permission]);
-            Permission::updateOrCreate(
-                ['id' => $permission['id'] ?? null],
-                ['name' => $permission['name'] ?? null]
-            );
+            // By name: a live database may have given it another id (a migration added it).
+            Permission::firstOrCreate(['name' => $permission['name']]);
         }
       
 
         // Customers create requests from the customer panel.
-        Role::findByName('customer')->syncPermissions(['transaction.create']);
-        Role::findByName('employee')->syncPermissions(['transaction.view', 'transaction.manage', 'transaction.create', 'cash.view', 'cash.manage']);
+        // Only a role nobody set up yet: seeding again keeps what the admin chose.
+        $defaults = [
+            'customer' => ['transaction.create'],
+            'employee' => ['transaction.view', 'transaction.manage', 'transaction.create', 'cash.view', 'cash.manage'],
+        ];
+        foreach ($defaults as $name => $list) {
+            $role = Role::findByName($name);
+            if (! $role->permissions()->exists()) {
+                $role->syncPermissions($list);
+            }
+        }
     }
 }

@@ -48,7 +48,7 @@ class SmsTemplateSeeder extends Seeder
         ];
 
         foreach ($defaults as $template) {
-            SmsTemplate::updateOrCreate(
+            SmsTemplate::firstOrCreate(
                 ['key' => $template['key']],
                 ['label' => $template['label'], 'body' => $template['body'], 'is_active' => true]
             );

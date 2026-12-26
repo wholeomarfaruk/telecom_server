@@ -2,6 +2,7 @@
 
 namespace App\Services\Transactions;
 
+use App\Models\CommissionEntry;
 use App\Models\Transaction;
 use App\Services\Shops\Shops;
 use Carbon\CarbonInterface;
@@ -45,6 +46,7 @@ class TodayStats
 
     /**
      * sold, received, due, unsettled + charges, commission, fees, profit.
+     * For the other shops' people: their shop's commission, not the wallets'.
      *
      * @return array<string, float>
      */
@@ -73,8 +75,15 @@ class TodayStats
             ->get(['id', 'kind', 'direction', 'status', 'amount', 'charged', 'commission', 'fee']);
 
         $charges = round($rows->sum(fn ($t) => (float) $t->serviceCharge()), 2);
-        $commission = round($rows->sum(fn ($t) => (float) $t->commission), 2);
-        $fees = round($rows->sum(fn ($t) => (float) $t->fee), 2);
+        if (Shops::walletProfitHidden()) {
+            // Same sum as Transaction::shownProfit(), plus the target bonuses.
+            $commission = round((float) CommissionEntry::where('shop_id', Shops::id())->whereIn('type', CommissionEntry::EARNED)
+                ->where('created_at', '>=', $today)->sum('amount'), 2);
+            $fees = round($rows->sum(fn ($t) => $t->shopFee()), 2);
+        } else {
+            $commission = round($rows->sum(fn ($t) => (float) $t->commission), 2);
+            $fees = round($rows->sum(fn ($t) => (float) $t->fee), 2);
+        }
 
         return ['charges' => $charges, 'commission' => $commission, 'fees' => $fees, 'profit' => round($charges + $commission - $fees, 2)];
     }

@@ -2,6 +2,7 @@
 
     {{-- ── Page Header ── --}}
     <div class="flex flex-wrap items-center justify-end gap-4 mb-6">
+        @can('user.create')
         <button wire:click="$set('UserModal', true)" type="button"
             class="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-indigo-600 rounded-xl hover:bg-indigo-700 transition shadow-sm">
             <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
@@ -9,6 +10,7 @@
             </svg>
             Add User
         </button>
+        @endcan
     </div>
 
     {{-- ── Main card ── --}}
@@ -364,6 +366,7 @@
                                                 @endcan
                                             @endif
 
+                                            @can('user.edit')
                                             <button wire:click="sendPasswordResetLink({{ $userItem->id }})" @click="open = false" type="button"
                                                 class="flex items-center gap-2.5 w-full px-4 py-2 text-gray-700 hover:bg-gray-50 transition">
                                                 <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
@@ -371,6 +374,7 @@
                                                 </svg>
                                                 Send Reset Link
                                             </button>
+                                            @endcan
 
                                             @can('user.delete')
                                             <div class="my-1 border-t border-gray-100"></div>
@@ -421,6 +425,7 @@
                                             Clear filters
                                         </button>
                                     @else
+                                        @can('user.create')
                                         <button wire:click="$set('UserModal', true)"
                                             class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition">
                                             <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
@@ -428,6 +433,7 @@
                                             </svg>
                                             Add User
                                         </button>
+                                        @endcan
                                     @endif
                                 </div>
                             </td>

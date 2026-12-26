@@ -16,7 +16,9 @@ use Livewire\Component;
  */
 class Library extends Component
 {
-    /** scripts | rules | sms */
+    use \App\Livewire\Traits\TriesSmsRules;
+
+    /** scripts | rules | sms | commission (CommissionRules) */
     #[Url(except: 'scripts')]
     public string $tab = 'scripts';
 
@@ -53,7 +55,7 @@ class Library extends Component
         $this->smsNeedsAccount = true;
         $this->smsActive = true;
         $this->json = $this->tab === 'rules'
-            ? "[\n  { \"match\": \"(?i)wrong pin\", \"action\": \"abort\" }\n]"
+            ? '[]'
             : "[\n  { \"action\": \"dial\", \"value\": \"*247#\", \"expect\": \"(?i)menu\" }\n]";
     }
 
@@ -85,6 +87,9 @@ class Library extends Component
 
         $list = json_decode($this->json, true);
         $error = $this->tab === 'rules' ? \App\Support\UssdScriptCheck::rulesError($list) : \App\Support\UssdScriptCheck::stepsError($list);
+        if ($error === null && $this->tab === 'rules' && $list === []) {
+            $error = 'Add at least one rule.';
+        }
         if ($error !== null) {
             $this->addError('json', $error);
 
@@ -159,6 +164,9 @@ class Library extends Component
     public function saveSmsRule(): void
     {
         $this->authorizeManage();
+        if (trim($this->smsCode) === '' && trim($this->name) !== '') {
+            $this->smsCode = SmsRule::codeFor($this->name);
+        }
         $this->validate([
             'name' => 'required|string|max:100',
             'smsCode' => ['required', 'string', 'max:50', 'regex:/^[a-z0-9_]+$/', \Illuminate\Validation\Rule::unique('sms_rules', 'code')->ignore($this->editId)],
@@ -167,14 +175,16 @@ class Library extends Component
             'smsProductId' => 'nullable|integer|exists:products,id',
             'smsWallets.*' => 'integer|exists:services,id',
         ], ['smsCode.regex' => 'Use lowercase letters, digits and underscores.'],
-            ['smsCode' => 'code', 'smsPattern' => 'pattern', 'smsDoes' => 'what it does', 'smsWallets.*' => 'wallet']);
+            ['smsCode' => 'code', 'smsPattern' => 'words', 'smsDoes' => 'what it does', 'smsWallets.*' => 'wallet']);
 
+        $this->smsPattern = SmsRule::tidyPattern($this->smsPattern);
         if (! SmsRule::validPattern($this->smsPattern)) {
             $this->addError('smsPattern', 'Not a valid regular expression.');
 
             return;
         }
 
+        $wasEvery = $this->editId && SmsRule::find($this->editId)?->pattern === '.';
         $rule = SmsRule::updateOrCreate(['id' => $this->editId], [
             'code' => $this->smsCode,
             'name' => trim($this->name),
@@ -189,12 +199,16 @@ class Library extends Component
         $wanted = array_map('intval', $this->smsWallets);
         $current = $rule->wallets()->pluck('services.id')->all();
         $rule->wallets()->detach(array_diff($current, $wanted));
+        // "Every SMS" must stay behind the others, or they never get one; made narrower, it comes before the tail.
+        if ($wasEvery !== ($this->smsPattern === '.')) {
+            foreach ($rule->wallets()->get() as $wallet) {
+                if ($wasEvery || $wallet->pivot->sort_order < 100) {
+                    $rule->wallets()->updateExistingPivot($wallet->id, ['sort_order' => SmsRule::nextOrder($wallet->id, $this->smsPattern)]);
+                }
+            }
+        }
         foreach (array_diff($wanted, $current) as $walletId) {
-            $order = $this->smsPattern === '.'
-                ? 100
-                // Before the tail (90 "no money in it", 100 catch-all).
-                : min(89, ((int) \Illuminate\Support\Facades\DB::table('service_sms_rule')->where('service_id', $walletId)->where('sort_order', '<', 90)->max('sort_order')) + 10);
-            $rule->wallets()->attach($walletId, ['sort_order' => $order]);
+            $rule->wallets()->attach($walletId, ['sort_order' => SmsRule::nextOrder($walletId, $this->smsPattern)]);
         }
 
         activity('services')->causedBy(auth()->user())->performedOn($rule)->event($this->editId ? 'updated' : 'created')
@@ -242,15 +256,18 @@ class Library extends Component
 
     public function render(): mixed
     {
-        abort_unless(auth()->user()->can('service.view'), 403);
-        if (! in_array($this->tab, ['scripts', 'rules', 'sms'], true)) {
-            $this->tab = 'scripts';
+        $user = auth()->user();
+        $tabs = [...($user->can('service.view') ? ['scripts', 'rules', 'sms'] : []), ...($user->canAny(['shop.manage', 'shop.all']) ? ['commission'] : [])];
+        abort_unless($tabs !== [], 403);
+        if (! in_array($this->tab, $tabs, true)) {
+            $this->tab = $tabs[0];
         }
 
         return view('livewire.admin.services.library', [
-            'items' => $this->tab === 'sms' ? collect() : $this->model()::orderBy('name')->get()->each(fn ($i) => $i->setAttribute('used', $i->usedBy())),
+            'tabs' => $tabs,
+            'items' => in_array($this->tab, ['sms', 'commission'], true) ? collect() : $this->model()::orderBy('name')->get()->each(fn ($i) => $i->setAttribute('used', $i->usedBy())),
             'smsRules' => $this->tab === 'sms' ? SmsRule::with(['wallets:id,name', 'product:id,name'])->orderBy('name')->get() : collect(),
-            'counts' => ['scripts' => UssdScript::count(), 'rules' => UssdRuleSet::count(), 'sms' => SmsRule::count()],
+            'counts' => ['scripts' => UssdScript::count(), 'rules' => UssdRuleSet::count(), 'sms' => SmsRule::count(), 'commission' => \App\Models\CommissionRule::count()],
             'wallets' => $this->tab === 'sms' ? \App\Models\Service::orderBy('sort_order')->orderBy('name')->get(['id', 'name', 'settings']) : collect(),
             'products' => $this->tab === 'sms' ? \App\Models\Product::orderBy('sort_order')->orderBy('name')->get(['id', 'name']) : collect(),
             'doesOptions' => SmsRule::DOES,

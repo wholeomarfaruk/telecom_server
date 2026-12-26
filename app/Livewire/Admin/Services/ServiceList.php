@@ -20,6 +20,7 @@ use Livewire\Component;
 class ServiceList extends Component
 {
     use WithMediaPicker;
+    use \App\Livewire\Traits\TriesSmsRules;
 
     // Service modal
     public bool $serviceModal = false;
@@ -373,9 +374,7 @@ class ServiceList extends Component
     /** Next free place before the tail (90 "no money in it", 100+ catch-all confirm). */
     protected function nextRuleOrder(): int
     {
-        return $this->actionsServiceId
-            ? min(89, ((int) \Illuminate\Support\Facades\DB::table('service_sms_rule')->where('service_id', $this->actionsServiceId)->where('sort_order', '<', 90)->max('sort_order')) + 10)
-            : 10;
+        return $this->actionsServiceId ? SmsRule::nextOrder($this->actionsServiceId) : 10;
     }
 
     /** Edits the rule for every wallet that uses it; the order is this wallet's. */
@@ -386,6 +385,9 @@ class ServiceList extends Component
         if ($this->ruleId) {
             $this->walletRule($this->ruleId);   // must be one of this wallet's
         }
+        if (trim($this->ruleCode) === '' && trim($this->ruleName) !== '') {
+            $this->ruleCode = SmsRule::codeFor($this->ruleName);
+        }
 
         $this->validate([
             'ruleCode' => ['required', 'string', 'max:50', 'regex:/^[a-z0-9_]+$/', Rule::unique('sms_rules', 'code')->ignore($this->ruleId)],
@@ -395,8 +397,9 @@ class ServiceList extends Component
             'ruleProductId' => 'nullable|integer|exists:products,id',
             'ruleOrder' => 'required|integer|min:0|max:9999',
         ], ['ruleCode.regex' => 'Use lowercase letters, digits and underscores.'],
-            ['ruleCode' => 'code', 'ruleName' => 'name', 'rulePattern' => 'pattern', 'ruleDoes' => 'what it does', 'ruleOrder' => 'order']);
+            ['ruleCode' => 'code', 'ruleName' => 'name', 'rulePattern' => 'words', 'ruleDoes' => 'what it does', 'ruleOrder' => 'order']);
 
+        $this->rulePattern = SmsRule::tidyPattern($this->rulePattern);
         if (! SmsRule::validPattern($this->rulePattern)) {
             $this->addError('rulePattern', 'Not a valid regular expression.');
 
@@ -412,7 +415,9 @@ class ServiceList extends Component
             'needs_account' => $this->ruleNeedsAccount,
             'is_active' => $this->ruleActive,
         ]);
-        $rule->wallets()->syncWithoutDetaching([$service->id => ['sort_order' => $this->ruleOrder]]);
+        // "Every SMS" goes behind the others, or they never get one.
+        $order = $this->rulePattern === '.' ? max(100, $this->ruleOrder) : $this->ruleOrder;
+        $rule->wallets()->syncWithoutDetaching([$service->id => ['sort_order' => $order]]);
 
         activity('services')->causedBy(auth()->user())->performedOn($rule)->event($this->ruleId ? 'updated' : 'created')
             ->log("SMS rule \"{$rule->code}\" of {$service->name} " . ($this->ruleId ? 'updated' : 'created'));

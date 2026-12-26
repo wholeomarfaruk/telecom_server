@@ -92,14 +92,20 @@ class History extends Component
 
     public function render(): mixed
     {
+        $shopOnly = \App\Services\Shops\Shops::walletProfitHidden();   // the other shops: what the admin gave them
+
         return view('livewire.admin.transactions.history', [
+            'shopOnly' => $shopOnly,
             'showShop' => \App\Services\Shops\Shops::id() === null && \App\Services\Shops\Shops::count() > 1,
             'shopNames' => \App\Services\Shops\Shops::names(),
-            'rows' => $this->filtered()->with(['product', 'wallet', 'action:id,code', 'smsRule:id,code,name', 'phone:id,nickname'])->orderByDesc('id')->paginate(30),
+            'rows' => $this->filtered()->with(['product', 'wallet', 'action:id,code', 'smsRule:id,code,name', 'phone:id,nickname', 'shopCommissions'])->orderByDesc('id')->paginate(30),
             'totals' => [
                 'out' => (float) $this->filtered()->where('direction', '-')->where('status', Transaction::SUCCESSFUL)->sum('amount'),
                 'in' => (float) $this->filtered()->where('direction', '+')->sum('amount'),
-                'commission' => (float) $this->filtered()->whereNotIn('status', [Transaction::FAILED, Transaction::CANCELLED])->sum('commission'),
+                'commission' => $shopOnly
+                    ? (float) \App\Models\CommissionEntry::where('type', \App\Models\CommissionEntry::EARN)->where('shop_id', \App\Services\Shops\Shops::id())
+                        ->whereIn('transaction_id', $this->filtered()->select('transactions.id'))->sum('amount')
+                    : (float) $this->filtered()->whereNotIn('status', [Transaction::FAILED, Transaction::CANCELLED])->sum('commission'),
                 'due' => (float) $this->filtered()->where('payment_status', Transaction::PAY_DUE)->whereNotIn('status', [Transaction::FAILED, Transaction::CANCELLED])->sum('amount'),
                 'count' => $this->filtered()->count(),
             ],

@@ -39,7 +39,7 @@
             <div class="px-6 pt-5 pb-2">
                 <h2 class="text-base font-semibold text-gray-900">Add from a wallet app screenshot</h2>
                 <p class="text-xs text-gray-500 mt-0.5" lang="bn">অ্যাপে করা লেনদেনের SMS আসে না। স্ক্রিনশট দিন — লেখা পড়ে ফর্ম ভরে যাবে। সেভ করার আগে সব মিলিয়ে নিন।</p>
-                @if ($check)
+                @if ($check && ! \App\Services\Shops\Shops::hides('gaps'))
                     <p class="mt-2 text-xs rounded-lg bg-amber-50 border border-amber-200 text-amber-800 px-3 py-2" lang="bn">
                         ব্যালেন্সে ৳{{ number_format(abs((float) $check->gap), 2) }} {{ (float) $check->gap < 0 ? 'কম' : 'বেশি' }} — SMS ছাড়া {{ (float) $check->gap < 0 ? 'বের হয়েছে' : 'এসেছে' }}{{ (float) $check->covered > 0 ? '; ৳' . number_format((float) $check->covered, 2) . ' পাওয়া গেছে, ৳' . number_format(\App\Services\Transactions\BalanceChecks::remaining($check), 2) . ' বাকি' : '' }}। এটার স্ক্রিনশট দিন (একাধিক লেনদেন হলে একটা একটা করে)।
                     </p>
@@ -62,7 +62,7 @@
                     <p class="text-xs text-indigo-700"><i class="bx bx-share-alt"></i> Shared from the phone — kept as the entry's proof.</p>
                 @endif
                 {{-- Cross-match: the receipt's balance · the wallet's real balance (the phone checks it on a share) · ours --}}
-                @if ($readBalance !== null || $readAt || $proofCheck)
+                @if (($readBalance !== null || $readAt || $proofCheck) && ! \App\Services\Shops\Shops::hides('balance'))
                     @php
                         $wallet = $balanceAccount && in_array($balanceAccount->balance_source, \App\Models\AgentSimService::WALLET_SOURCES, true) ? $balanceAccount : null;
                         $checking = $proofCheck && $proofCheck->status === \App\Models\BalanceCheck::PENDING;

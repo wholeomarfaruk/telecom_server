@@ -68,6 +68,29 @@ class SmsRule extends Model
         return self::regexMatches($this->pattern, self::normalise($body));
     }
 
+    /** Every way to write "every SMS" is saved as ".", so it is always known as the catch-all. */
+    public static function tidyPattern(string $pattern): string
+    {
+        $pattern = trim($pattern);
+
+        return in_array($pattern, ['.*', '.+', '(?i).', '(?i).*', '(?i).+'], true) ? '.' : $pattern;
+    }
+
+    /** A new rule's place in a wallet: last, but before the tail (90 "no money in it", 100 catch-all "."). */
+    public static function nextOrder(int $walletId, string $pattern = ''): int
+    {
+        return $pattern === '.' ? 100
+            : min(89, ((int) \Illuminate\Support\Facades\DB::table('service_sms_rule')->where('service_id', $walletId)->where('sort_order', '<', 90)->max('sort_order')) + 10);
+    }
+
+    /** "Cash out received" → "cash_out_received" (a free one), so nobody has to think of a code. */
+    public static function codeFor(string $name): string
+    {
+        $code = trim(mb_substr(\Illuminate\Support\Str::slug($name, '_'), 0, 44), '_') ?: 'sms_rule';
+
+        return self::where('code', $code)->exists() ? \App\Livewire\Admin\Services\ServiceList::freeCode($code) : $code;
+    }
+
     public function doesLabel(): string
     {
         return self::DOES[$this->does] ?? $this->does;

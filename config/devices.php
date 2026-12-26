@@ -39,15 +39,15 @@ return [
 
     /*
      * Device access approval (Admin → Devices → Access Requests).
-     * When on, a user can only sign in (website, admin panel or Android app)
-     * from a device an admin approved for them. The first attempt from a new
-     * device files an access request. Superadmins are never gated, so the
-     * panel can't be locked. The admin-panel toggle (settings group
-     * "devices", key "approval_required") overrides this default.
+     * When on, a browser opens no page at all (not even the login page) until
+     * an admin approves it, and an Android app can't sign in; superadmins
+     * included. The admin-panel toggle (settings group "devices", key
+     * "approval_required") overrides this default. Locked out of every
+     * approved browser: php artisan devices:approve
      */
     'approval' => [
         'enabled' => env('DEVICE_APPROVAL_ENABLED', true),
-        'exempt_roles' => ['superadmin'],
+        'exempt_roles' => [],   // app sign-in only; browsers are never exempt
     ],
 
 ];

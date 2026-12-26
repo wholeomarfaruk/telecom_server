@@ -15,10 +15,10 @@
                             <span class="w-2 h-2 rounded-full {{ $row['ok'] ? 'bg-emerald-500' : 'bg-red-400' }}"></span>
                             <span class="truncate">{{ \App\Services\Transactions\TransactionService::accountLabel($acc) }}</span>
                             @if ($acc->account_kind) <span class="text-[11px] text-gray-400">{{ \App\Models\AgentSimService::KINDS[$acc->account_kind] ?? '' }}</span> @endif
-                            <span class="ml-auto text-xs font-semibold text-gray-600">{{ $acc->balance !== null ? $tk($acc->balance) : '' }}</span>
+                            <span class="ml-auto text-xs font-semibold text-gray-600">{{ $acc->balance !== null && ! \App\Services\Shops\Shops::hides('balance') ? $tk($acc->balance) : '' }}</span>
                         </span>
                         @unless ($row['ok'])
-                            <span class="block text-[11px] text-red-500">{{ implode(' · ', $row['reasons']) }}</span>
+                            <span class="block text-[11px] text-red-500">{{ \App\Models\Transaction::withoutCommission(implode(' · ', $row['reasons'])) }}</span>
                         @endunless
                         @if (($row['busy'] ?? 0) > 0)
                             <span class="block text-[11px] text-amber-600">Phone busy: {{ $row['busy'] }} {{ \Illuminate\Support\Str::plural('job', $row['busy']) }} on it{{ $row['ok'] ? ' — Auto picks a free phone first; choosing this SIM waits in its line' : '' }}</span>

@@ -36,19 +36,10 @@ class PanelSeeder extends Seeder
                 'is_active'   => true,
                 'sort_order'  => 4,
             ],
-            [
-                'id'          => 3,
-                'name'        => 'Website',
-                'slug'        => 'website',
-                'description' => 'Public website — no login required.',
-                'route_name'  => 'home',
-                'is_active'   => true,
-                'sort_order'  => 3,
-            ],
         ];
 
         foreach ($panels as $panel) {
-            \App\Models\Panel::updateOrCreate(['id' => $panel['id']], $panel);
+            \App\Models\Panel::firstOrCreate(['slug' => $panel['slug']], $panel);   // the admin's own name / on-off stays
         }
     }
 }

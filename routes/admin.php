@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Route;
 Route::get('/dashboard', \App\Livewire\Admin\Dashboard\Dashboard::class)->name('dashboard');
 
 //user managements
-Route::get('/users', App\Livewire\Admin\Users\Users::class)->name('users');
+Route::get('/users', App\Livewire\Admin\Users\Users::class)->name('users')->middleware('can:user.view');
 
 // Master profiles (customers, employees, vendors, owners, …)
 Route::prefix('profiles')->name('profiles.')->group(function () {
@@ -28,14 +28,14 @@ Route::get('/permissions/role/edit/{id}', App\Livewire\Admin\Permissions\RoleCre
 Route::get('/permissions/panels', App\Livewire\Admin\Permissions\PanelList::class)->name('permissions.panels');
 
 // Site Settings
-Route::get('/site-settings', App\Livewire\Admin\SiteSettings\SiteSettings::class)->name('site-settings');
-Route::get('/site-settings/countries',  App\Livewire\Admin\Settings\Countries::class)->name('settings.countries');
-Route::get('/site-settings/genders',    App\Livewire\Admin\Settings\Genders::class)->name('settings.genders');
-Route::get('/site-settings/currencies', App\Livewire\Admin\Settings\Currencies::class)->name('settings.currencies');
-Route::get('/site-settings/languages', App\Livewire\Admin\Localization\LanguageList::class)->name('settings.languages');
-Route::get('/site-settings/languages/create', App\Livewire\Admin\Localization\LanguageForm::class)->name('settings.languages.create');
-Route::get('/site-settings/languages/{id}/edit', App\Livewire\Admin\Localization\LanguageForm::class)->name('settings.languages.edit');
-Route::get('/site-settings/company/print', CompanyPrintController::class)->name('company.print');
+Route::get('/site-settings', App\Livewire\Admin\SiteSettings\SiteSettings::class)->name('site-settings')->middleware('can:site_settings.manage');
+Route::get('/site-settings/countries',  App\Livewire\Admin\Settings\Countries::class)->name('settings.countries')->middleware('can:site_settings.manage');
+Route::get('/site-settings/genders',    App\Livewire\Admin\Settings\Genders::class)->name('settings.genders')->middleware('can:site_settings.manage');
+Route::get('/site-settings/currencies', App\Livewire\Admin\Settings\Currencies::class)->name('settings.currencies')->middleware('can:site_settings.manage');
+Route::get('/site-settings/languages', App\Livewire\Admin\Localization\LanguageList::class)->name('settings.languages')->middleware('can:site_settings.manage');
+Route::get('/site-settings/languages/create', App\Livewire\Admin\Localization\LanguageForm::class)->name('settings.languages.create')->middleware('can:site_settings.manage');
+Route::get('/site-settings/languages/{id}/edit', App\Livewire\Admin\Localization\LanguageForm::class)->name('settings.languages.edit')->middleware('can:site_settings.manage');
+Route::get('/site-settings/company/print', CompanyPrintController::class)->name('company.print')->middleware('can:site_settings.manage');
 
 // Advance
 Route::get('/settings/advance/developer-tools', App\Livewire\Admin\DeveloperTools\DeveloperTools::class)->name('settings.advance.developer-tools');
@@ -118,9 +118,9 @@ Route::get('/services/display', App\Livewire\Admin\Services\ServiceDisplay::clas
 Route::get('/request-monitor', App\Livewire\Admin\Monitoring\RequestMonitor::class)->name('request-monitor');
 
 // Activity Log
-Route::get('/activity-log', App\Livewire\Admin\ActivityLog\ActivityLog::class)->name('activity-log');
+Route::get('/activity-log', App\Livewire\Admin\ActivityLog\ActivityLog::class)->name('activity-log')->middleware('can:activity_log.view');
 
 //uploads
-Route::get('/uploads', App\Livewire\Admin\File\Uploads::class)->name('uploads');
+Route::get('/uploads', App\Livewire\Admin\File\Uploads::class)->name('uploads')->middleware('can:upload.manage');
 Route::post('/upload', [FileUploadController::class, 'storeAdmin']);
 Route::delete('/upload/revert', [FileUploadController::class, 'revertAdmin']);

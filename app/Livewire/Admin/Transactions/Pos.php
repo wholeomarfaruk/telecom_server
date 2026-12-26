@@ -711,6 +711,7 @@ class Pos extends Component
     public function recheckGap(int $id): void
     {
         $this->manage();
+        abort_if(Shops::hides('gaps'), 403);
         $old = \App\Models\BalanceCheck::findOrFail($id);
         $check = \App\Models\BalanceCheck::create($old->only(['agent_sim_service_id', 'phone_sms_id', 'reason', 'our_balance', 'sms_before', 'sms_balance', 'gap']) + ['status' => \App\Models\BalanceCheck::PENDING]);
         $old->update(['status' => \App\Models\BalanceCheck::EXPLAINED, 'explained_by' => auth()->id(), 'explained_note' => 'Checked again']);
@@ -723,6 +724,7 @@ class Pos extends Component
     public function checkBalanceNow(int $accountId): void
     {
         $this->manage();
+        abort_if(Shops::hides('balance'), 403);
         $check = app(\App\Services\Transactions\BalanceChecks::class)->checkNow(AgentSimService::findOrFail($accountId));
         $this->dispatch('toast', ['type' => $check->status === 'pending' ? 'success' : 'warning',
             'message' => $check->status === 'pending' ? 'The phone is checking the balance…' : 'Could not ask the phone (not connected, or no check_balance action).']);
@@ -732,6 +734,7 @@ class Pos extends Component
     public function explainGap(int $id): void
     {
         $this->manage();
+        abort_if(Shops::hides('gaps'), 403);
         app(\App\Services\Transactions\BalanceChecks::class)->explain(\App\Models\BalanceCheck::findOrFail($id), auth()->user(), 'Sorted by hand');
     }
 
@@ -746,6 +749,7 @@ class Pos extends Component
     public function openBalance(int $accountId): void
     {
         $this->manage();
+        abort_if(Shops::hides('balance'), 403);
         $account = AgentSimService::findOrFail($accountId);
         $this->resetValidation();
         $this->balAccountId = $account->id;
@@ -757,6 +761,7 @@ class Pos extends Component
     public function saveBalance(TransactionService $transactions): void
     {
         $this->manage();
+        abort_if(Shops::hides('balance'), 403);
         $this->resetValidation();
         $value = str_replace([',', '৳', ' '], '', $this->balValue);
         if (! is_numeric($value)) {
@@ -1033,7 +1038,13 @@ class Pos extends Component
 
     public function openDrawer(string $name): void
     {
-        $this->drawer = in_array($name, ['cashout', 'sms', 'balance', 'gaps'], true) ? $name : '';
+        $this->drawer = in_array($name, $this->drawers(), true) ? $name : '';
+    }
+
+    /** The quick views this person may open (Shops → What they see). */
+    protected function drawers(): array
+    {
+        return array_values(array_filter(['cashout', 'sms', 'balance', 'gaps'], fn ($d) => $d === 'cashout' || ! Shops::hides($d)));
     }
 
     /** Today's wallet SMS (fake ones included), newest first. */
@@ -1122,7 +1133,10 @@ class Pos extends Component
         }
         $this->lastCashOutCount = $counts['cashout'];
 
-        $walletSms = $this->walletSmsQuery()->limit(20)->get();
+        if (! in_array($this->drawer, $this->drawers(), true)) {
+            $this->drawer = '';   // set from the browser too
+        }
+        $walletSms = Shops::hides('sms') ? PhoneSms::query()->whereRaw('1 = 0')->get() : $this->walletSmsQuery()->limit(20)->get();
         $newestSms = (int) ($walletSms->max('id') ?? 0);
         if ($this->lastSmsId >= 0 && $newestSms > $this->lastSmsId) {
             $fresh = $walletSms->where('id', '>', $this->lastSmsId);
@@ -1146,12 +1160,12 @@ class Pos extends Component
             'savedNumbers' => $this->savedNumbers($rows),
             'numberOwners' => $this->numberOwners($rows),
             'stats' => TodayStats::summary(),
-            'phones' => $this->phones(),
+            'phones' => Shops::hides('phones') ? null : $this->phones(),
             'shop' => ($shop = Shops::current()),
             'cashInDrawer' => $shop && auth()->user()->can('cash.view') ? $shop->cashBalance() : null,
             'allShops' => ! $shop && Shops::count() > 1,
             // What this shop can still send (FundBook): yellow when low, red when empty.
-            'fund' => ($fundShop = $shop ?? (Shops::count() <= 1 ? \App\Models\Shop::find(Shops::forNew()) : null))
+            'fund' => ! Shops::hides('fund') && ($fundShop = $shop ?? (Shops::count() <= 1 ? \App\Models\Shop::find(Shops::forNew()) : null))
                 ? ['shop' => $fundShop, 'available' => app(\App\Services\Shops\FundBook::class)->available($fundShop), 'low' => (float) config('shops.fund_low', 5000)]
                 : null,
             'tiles' => ServiceAction::tiles('pos'),
@@ -1159,10 +1173,11 @@ class Pos extends Component
             'cashOuts' => $this->tabQuery('cashout')->with(['product', 'wallet', 'smsRule', 'phone:id,nickname'])->latest('id')->limit(30)->get(),
             'balances' => $this->balances(),
             'walletSms' => $walletSms,
-            'gaps' => \App\Models\BalanceCheck::with(['account.service', 'account.sim.agentDevice'])
+            'drawers' => $this->drawers(),
+            'gaps' => Shops::hides('gaps') ? collect() : \App\Models\BalanceCheck::with(['account.service', 'account.sim.agentDevice'])
                 ->whereIn('status', [...\App\Models\BalanceCheck::OPEN, \App\Models\BalanceCheck::PENDING])
                 ->where('created_at', '>=', now()->subDays(3))->latest('id')->limit(10)->get(),
-            'shared' => auth()->user()->can('transaction.manage')
+            'shared' => auth()->user()->can('transaction.manage') && ! Shops::hides('receipts')
                 ? \App\Models\SharedProof::with(['account.service', 'device:id,nickname', 'balanceCheck'])->where('status', \App\Models\SharedProof::NEW)
                     ->where('created_at', '>=', now()->subDays(7))->latest('id')->limit(10)->get()
                 : collect(),

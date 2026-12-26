@@ -2,6 +2,7 @@
     // Money in: the other shops don't see from which number (requests they sent themselves they do).
     $smsText = \App\Services\Shops\Shops::numbersHidden() && ! in_array($sms->outcome, ['confirmed', 'no_match', 'unreadable', 'no_rule'], true)
         ? \App\Models\Transaction::withoutNumbers($sms->body) : $sms->body;
+    $smsText = \App\Models\Transaction::withoutCommission($smsText);
     $fakeSms = $sms->outcome === 'spoof' || in_array($sms->flag, ['suspicious', 'fake'], true);
     $warn = $fakeSms || in_array($sms->outcome, \App\Livewire\Admin\Transactions\Pos::SMS_ATTENTION, true);
 @endphp
@@ -14,11 +15,11 @@
         <span class="ml-auto text-gray-400 shrink-0">{{ local_time($sms->received_at)?->format('h:i A') }}</span>
     </div>
     @if ($sms->flag_reason && $sms->flag !== null)
-        <p class="mt-1 text-[11px] font-semibold text-red-600 leading-snug"><i class="bx bx-error"></i> {{ $sms->flag_reason }}</p>
+        <p class="mt-1 text-[11px] font-semibold text-red-600 leading-snug"><i class="bx bx-error"></i> {{ \App\Models\Transaction::withoutCommission($sms->flag_reason) }}</p>
     @endif
     <p class="mt-1 text-xs text-gray-600 leading-snug {{ ($full ?? false) ? 'whitespace-pre-line' : 'line-clamp-3' }} break-words" title="{{ $smsText }}">{{ $smsText }}</p>
     <p class="text-[11px] text-gray-400 flex items-center gap-2">
-        <span>{{ $sms->agentDevice?->nickname }}{{ $sms->slot ? ' · SIM ' . $sms->slot : '' }}</span>
+        <span>{{ \App\Services\Shops\Shops::hides('sim') ? '' : $sms->agentDevice?->nickname . ($sms->slot ? ' · SIM ' . $sms->slot : '') }}</span>
         {{-- Done on the wallet app, nothing booked it (no request matched): make the entry from this text. --}}
         @if (in_array($sms->outcome, ['no_match', 'unreadable', 'no_rule'], true) && $sms->flag === null)
             @can('transaction.manage')

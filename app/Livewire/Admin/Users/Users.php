@@ -61,6 +61,14 @@ class Users extends Component
     public string $editAddress     = '';
     public string $editBio         = '';
 
+    /** Only a superadmin may touch a superadmin's account or hand out that role. */
+    protected function mayChange(string $permission, ?User $target = null, ?string $role = null): void
+    {
+        $me = auth()->user();
+        abort_unless($me->can($permission), 403);
+        abort_if(($target?->hasRole('superadmin') || $role === 'superadmin') && ! $me->hasRole('superadmin'), 403);
+    }
+
     public function mount(UserService $userService): void
     {
         $this->users     = $userService->all();
@@ -73,6 +81,7 @@ class Users extends Component
 
     public function mediaSelected($field, $id): void
     {
+        abort_unless($field === 'avatar_id', 403);
         if (\is_array($id)) {
             $existing     = $this->$field ?? [];
             $this->$field = array_values(array_unique([...$existing, ...$id], SORT_REGULAR));
@@ -81,6 +90,7 @@ class Users extends Component
         }
 
         if ($field === 'avatar_id' && $this->user) {
+            $this->mayChange('user.edit', $this->user);
             $this->user->update(['avatar_id' => $this->avatar_id]);
             app(ProfileService::class)->syncProfileFromUser($this->user);
 
@@ -97,6 +107,7 @@ class Users extends Component
 
     public function updatedRoleName(string $value, UserService $userService): void
     {
+        $this->mayChange('user.role_assign', $this->user, $value);
         if ($this->user?->hasRole('superadmin')) {
             $this->role_name = 'superadmin';
             $this->dispatch('toast', ['type' => 'error', 'message' => 'Superadmin role cannot be changed']);
@@ -122,6 +133,7 @@ class Users extends Component
 
     public function togglePanel(int $panelId): void
     {
+        $this->mayChange('user.edit', $this->user);
         if (! $this->user) {
             return;
         }
@@ -200,6 +212,7 @@ class Users extends Component
 
     public function deleteUser(int $id, UserService $userService): void
     {
+        $this->mayChange('user.delete');
         $user = $userService->find($id);
 
         if (! $user) {
@@ -252,6 +265,7 @@ class Users extends Component
 
     public function removeAvatar(): void
     {
+        $this->mayChange('user.edit', $this->user);
         if (! $this->user) {
             return;
         }
@@ -271,6 +285,7 @@ class Users extends Component
 
     public function updateUser(): void
     {
+        $this->mayChange('user.edit', $this->user);
         if (! $this->user) {
             return;
         }
@@ -364,6 +379,7 @@ class Users extends Component
 
     public function sendPasswordResetLink(int $id): void
     {
+        $this->mayChange('user.edit', User::find($id));
         $user = User::find($id);
         if (! $user) return;
 
@@ -381,6 +397,7 @@ class Users extends Component
 
     public function markEmailVerified(int $id): void
     {
+        $this->mayChange('user.edit', User::find($id));
         $user = User::find($id);
         if (! $user) return;
 
@@ -401,6 +418,7 @@ class Users extends Component
 
     public function revokeEmailVerification(int $id): void
     {
+        $this->mayChange('user.edit', User::find($id));
         $user = User::find($id);
         if (! $user) return;
 
@@ -421,6 +439,7 @@ class Users extends Component
 
     public function markPhoneVerified(int $id): void
     {
+        $this->mayChange('user.edit', User::find($id));
         $user = User::find($id);
         if (! $user) return;
 
@@ -441,6 +460,7 @@ class Users extends Component
 
     public function revokePhoneVerification(int $id): void
     {
+        $this->mayChange('user.edit', User::find($id));
         $user = User::find($id);
         if (! $user) return;
 
@@ -505,7 +525,7 @@ class Users extends Component
     /** Unlock a user who lost their phone / email access. */
     public function resetTwoFactor(): void
     {
-        abort_unless(auth()->user()->can('user.edit'), 403);
+        $this->mayChange('user.edit', $this->user);
         if (! $this->user) {
             return;
         }
@@ -604,6 +624,8 @@ class Users extends Component
 
     public function registerUser(UserService $userService): void
     {
+        $this->mayChange('user.create', null, $this->newUserRole);
+        abort_if($this->newUserRole && ! auth()->user()->can('user.role_assign'), 403);
         $this->validate([
             'newUserName'        => 'required|min:3|max:255',
             'newUserEmail'       => 'required|email|unique:users,email',

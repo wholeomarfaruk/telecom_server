@@ -1,11 +1,14 @@
 @php
+    $noProfit = \App\Services\Shops\Shops::hides('profit');
+    $noSim = \App\Services\Shops\Shops::hides('sim');
     $field = 'h-9 text-sm rounded-lg border border-gray-300 bg-white focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500';
     $tk = fn ($v) => '৳' . number_format((float) $v, 2);
 @endphp
 <div x-data x-init="$store.pageName = { name: 'Transaction History', slug: 'transactions-history' }">
 
-    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-5">
+    <div class="grid grid-cols-2 {{ $noProfit ? 'sm:grid-cols-4' : 'sm:grid-cols-5' }} gap-3 mb-5">
         @foreach ([['Transactions', number_format($totals['count']), 'text-gray-800'], ['Money out (successful)', $tk($totals['out']), 'text-gray-900'], ['Money in (cash out)', $tk($totals['in']), 'text-emerald-600'], ['Commission', $tk($totals['commission']), 'text-indigo-600'], ['Due', $tk($totals['due']), 'text-red-500']] as [$label, $value, $color])
+            @continue($noProfit && $label === 'Commission')
             <div class="bg-white rounded-xl border border-gray-200 px-4 py-3">
                 <p class="text-xs text-gray-400">{{ $label }}</p>
                 <p class="text-lg font-semibold mt-0.5 {{ $color }}">{{ $value }}</p>
@@ -89,7 +92,7 @@
                         <th class="px-4 py-3 text-right">Amount</th>
                         <th class="px-4 py-3">Status</th>
                         <th class="px-4 py-3">TrxID</th>
-                        <th class="px-4 py-3">Phone</th>
+                        @unless ($noSim) <th class="px-4 py-3">Phone</th> @endunless
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100">
@@ -113,7 +116,9 @@
                             </td>
                             <td class="px-4 py-2.5 font-mono text-gray-700">{{ $tx->shownNumber() ?? '—' }}</td>
                             <td class="px-4 py-2.5 text-right font-semibold whitespace-nowrap {{ $tx->direction === '+' ? 'text-emerald-600' : 'text-gray-900' }}">{{ $tx->direction }}{{ $tk($tx->amount) }}
-                                @if ($tx->commission !== null && (float) $tx->commission != 0)
+                                @if ($shopOnly)
+                                    @if (! $noProfit && $got = (float) $tx->shopCommissions->sum('amount')) <span class="block text-xs font-normal text-indigo-600" title="Your commission">comm +{{ $tk($got) }}</span> @endif
+                                @elseif ($tx->commission !== null && (float) $tx->commission != 0)
                                     <span class="block text-xs font-normal {{ $tx->commission > 0 ? 'text-indigo-600' : 'text-red-500' }}" title="{{ $tx->commission > 0 ? 'Commission' : 'Fee' }}">{{ $tx->commission > 0 ? 'comm +' : 'fee ' }}{{ $tk(abs((float) $tx->commission)) }}</span>
                                 @endif
                             </td>
@@ -126,7 +131,7 @@
                                 </div>
                             </td>
                             <td class="px-4 py-2.5 font-mono text-xs text-gray-500">{{ $tx->trx_id ?? '—' }}</td>
-                            <td class="px-4 py-2.5 text-xs text-gray-500">{{ $tx->simLabel(' · ') }}</td>
+                            @unless ($noSim) <td class="px-4 py-2.5 text-xs text-gray-500">{{ $tx->simLabel(' · ') }}</td> @endunless
                         </tr>
                     @empty
                         <tr><td colspan="7" class="px-5 py-16 text-center text-sm text-gray-400">No transactions.</td></tr>

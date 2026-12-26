@@ -47,12 +47,13 @@
 
     @if ($canTx)
         {{-- ── Today ── --}}
-        <div class="grid grid-cols-2 {{ $cash !== null ? 'lg:grid-cols-5' : 'lg:grid-cols-4' }} gap-2 sm:gap-3 mb-4">
+        <div class="grid grid-cols-2 {{ [3 => 'lg:grid-cols-3', 4 => 'lg:grid-cols-4', 5 => 'lg:grid-cols-5', 6 => 'lg:grid-cols-3 xl:grid-cols-6'][($noProfit ? 3 : 4) + ($cash !== null ? 1 : 0) + ($fund !== null ? 1 : 0)] }} gap-2 sm:gap-3 mb-4">
             @foreach (array_filter([
-                ['Sold today', $tk($today['sold']), 'text-gray-900', 'bx-up-arrow-alt', $today['soldCount'] . ' ' . \Illuminate\Support\Str::plural('request', $today['soldCount']), null],
+                ['Sale today', $tk($today['sold']), 'text-gray-900', 'bx-up-arrow-alt', $today['soldCount'] . ' ' . \Illuminate\Support\Str::plural('request', $today['soldCount']), null],
                 ['Cash out received', $tk($today['received']), 'text-emerald-600', 'bx-down-arrow-alt', $today['unsettled'] > 0 ? $tk($today['unsettled']) . ' not settled' : 'All settled', null],
-                ['Profit today', $tk($today['profit']), $today['profit'] < 0 ? 'text-red-500' : 'text-indigo-600', 'bx-gift', 'Charges ' . $tk($today['charges']) . ' + commission ' . $tk($today['commission']) . ' − fees ' . $tk($today['fees']), null],
+                $noProfit ? null : ['Profit today', $tk($today['profit']), $today['profit'] < 0 ? 'text-red-500' : 'text-indigo-600', 'bx-gift', 'Charges ' . $tk($today['charges']) . ' + commission ' . $tk($today['commission']) . ' − fees ' . $tk($today['fees']), null],
                 ['Due (baki)', $tk($today['due']), 'text-red-500', 'bx-error-circle', 'Requests not paid yet', route('admin.transactions.pos', ['tab' => 'due'])],
+                $fund !== null ? ['Fund', $tk($fund), $fund <= 0 ? 'text-red-500' : ($fund < (float) config('shops.fund_low', 5000) ? 'text-amber-600' : 'text-gray-900'), 'bx-coin-stack', 'Can still be sent', $user->can('shop.manage') ? route('admin.shops.index') : null] : null,
                 $cash !== null ? ['Cash in drawer', $tk($cash), $cash < 0 ? 'text-red-500' : 'text-gray-900', 'bx-wallet', 'Should be in the drawer', route('admin.cash.index')] : null,
             ]) as [$label, $value, $color, $icon, $hint, $link])
                 <{{ $link ? 'a' : 'div' }} @if ($link) href="{{ $link }}" wire:navigate @endif
@@ -99,6 +100,7 @@
                             <i class="bx bx-chevron-right text-gray-300"></i>
                         </a>
                     @endforeach
+                    @unless ($noSms)
                     <a href="{{ route('admin.transactions.pos') }}" wire:navigate class="flex items-center gap-3 px-4 py-2.5 hover:bg-gray-50">
                         <span class="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 {{ $queue['sms'] ? 'bg-amber-50 text-amber-600' : 'bg-gray-50 text-gray-300' }}"><i class="bx bx-message-square-error text-lg"></i></span>
                         <span class="min-w-0 flex-1">
@@ -108,6 +110,7 @@
                         <span class="text-base font-semibold {{ $queue['sms'] ? 'text-gray-900' : 'text-gray-300' }}">{{ $queue['sms'] }}</span>
                         <i class="bx bx-chevron-right text-gray-300"></i>
                     </a>
+                    @endunless
                 </div>
             </div>
 
@@ -242,6 +245,11 @@
                         </div>
                     @endif
                 </div>
+            @elseif ($balanceTotal !== null)
+                <div class="{{ $card }} flex items-center justify-between gap-2 px-4 py-3 text-sm">
+                    <span class="text-gray-500 inline-flex items-center gap-1.5"><i class="bx bx-wallet"></i> Wallet balance</span>
+                    <span class="font-semibold text-gray-900">{{ $tk($balanceTotal) }}</span>
+                </div>
             @endif
 
             {{-- ── Customer khata ── --}}
@@ -283,10 +291,11 @@
                     <thead>
                         <tr class="border-b border-gray-100 bg-gray-50/40 text-left text-xs font-semibold text-gray-500 uppercase tracking-wide">
                             <th class="px-4 py-2.5">Shop</th>
-                            <th class="px-4 py-2.5 text-right">Sold</th>
+                            <th class="px-4 py-2.5 text-right">Sale</th>
                             <th class="px-4 py-2.5 text-right">Cash out</th>
                             <th class="px-4 py-2.5 text-right">Profit</th>
                             <th class="px-4 py-2.5 text-right">Due</th>
+                            <th class="px-4 py-2.5 text-right">Fund</th>
                             <th class="px-4 py-2.5 text-right">Drawer</th>
                         </tr>
                     </thead>
@@ -302,6 +311,7 @@
                                 <td class="px-4 py-2.5 text-right text-emerald-600">{{ $tk($t['cashOut']) }}</td>
                                 <td class="px-4 py-2.5 text-right {{ $t['profit'] < 0 ? 'text-red-500' : 'text-indigo-600' }}">{{ $tk($t['profit']) }}</td>
                                 <td class="px-4 py-2.5 text-right text-red-500">{{ $tk($t['due']) }}</td>
+                                <td class="px-4 py-2.5 text-right {{ ($shopFund[$s->id] ?? 0) <= 0 ? 'text-red-500' : 'text-gray-900' }}">{{ $tk($shopFund[$s->id] ?? 0) }}</td>
                                 <td class="px-4 py-2.5 text-right {{ $t['cash'] < 0 ? 'text-red-500' : 'text-gray-900' }}">{{ $tk($t['cash']) }}</td>
                             </tr>
                         @endforeach

@@ -168,7 +168,7 @@ class PhonePairingTest extends TestCase
 
         // A customer account is not offered.
         $customer = User::factory()->create();
-        $customer->panels()->attach(3);
+        $customer->panels()->attach(4);
         $page->call('closePair')->call('openPair')->set('pairUserId', $customer->id)->call('createPair')->assertHasErrors('pairUserId');
 
         // Scanned → shown to approve (in the modal and on the page).

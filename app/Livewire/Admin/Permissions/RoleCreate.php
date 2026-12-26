@@ -3,17 +3,19 @@
 namespace App\Livewire\Admin\Permissions;
 
 use App\Services\RoleService;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Spatie\Permission\Models\Permission;
 
 class RoleCreate extends Component
 {
+    #[Locked]
     public int    $roleId      = 0;
     public string $name        = '';
     public array  $permissions = [];
     public bool   $selectAll   = false;
 
-    public function mount(int $id = 0, RoleService $roleService): void
+    public function mount(RoleService $roleService, int $id = 0): void
     {
         if ($id > 0) {
             if (! auth()->user()->can('role.edit')) {
@@ -62,6 +64,8 @@ class RoleCreate extends Component
 
     public function save(RoleService $roleService)
     {
+        abort_unless(auth()->user()->can($this->roleId > 0 ? 'role.edit' : 'role.create'), 403);
+
         if ($this->roleId > 0) {
             $this->validate(['name' => 'required|string|unique:roles,name,' . $this->roleId]);
 

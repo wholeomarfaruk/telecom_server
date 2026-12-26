@@ -13,7 +13,7 @@
             <span class="block text-[11px] text-gray-500">{{ local_time($co->created_at)?->format($co->created_at->gte(local_today()) ? 'h:i A' : 'd M, h:i A') }}</span>
             <span class="block text-[11px] text-gray-400 truncate">
                 {{ $co->title() }}
-                @if ($co->commission !== null) · <span class="text-emerald-600">+{{ number_format((float) $co->commission, 2) }}</span> @endif
+                @if ($co->commission !== null && ! \App\Services\Shops\Shops::walletProfitHidden()) · <span class="text-emerald-600">+{{ number_format((float) $co->commission, 2) }}</span> @endif
             </span>
         </span>
     </button>

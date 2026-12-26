@@ -34,12 +34,11 @@ class LoginResponse implements LoginResponseContract
             return route($panel->route_name);
         }
 
-        // Fallback: superadmin/admin → admin panel, everyone else → public site
-        // (there's no separate authenticated "app" area — only admin + website).
+        // Fallback: superadmin/admin → admin panel, everyone else → customer panel.
         if ($user->hasRole(['superadmin', 'admin'])) {
             return route('admin.dashboard');
         }
 
-        return route('home');
+        return route('customer.home');
     }
 }

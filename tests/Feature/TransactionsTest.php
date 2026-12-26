@@ -397,6 +397,55 @@ class TransactionsTest extends TestCase
         $page->call('editSmsRule', $rule->id)->set('smsPattern', '(?i)broken(')->call('saveSmsRule')->assertHasErrors('smsPattern');
     }
 
+    public function test_sms_rule_builder_tries_an_unsaved_rule_on_real_sms(): void
+    {
+        $bkash = Service::where('code', 'bkash')->sole();
+        $body = 'Cash Out Tk 500.00 from 01711000000 successful. Fee Tk 0.00. Balance Tk 10,500.00. TrxID 9BG3QL7YNM at 07/12/2026 10:00';
+        // What the builder writes for: "cash out" and "from, received", but not "failed" (resources/js/rule-words.js).
+        $edge = '(?<![\p{L}\p{M}])';
+        $pattern = "(?i)^(?=.*{$edge}(?:cash[\\s-]*out))(?=.*{$edge}(?:from|received))(?!.*{$edge}(?:failed))";
+        $this->assertTrue(\App\Models\SmsRule::regexMatches($pattern, $body));
+        $this->assertTrue(\App\Models\SmsRule::regexMatches($pattern, 'CashOut received'));
+        $this->assertFalse(\App\Models\SmsRule::regexMatches($pattern, 'Cash Out from 017 failed'));
+        $this->assertTrue(\App\Models\SmsRule::regexMatches("(?i){$edge}(?:টাকা)", '৫০০ টাকা পেয়েছেন'));
+
+        app(IncomingSms::class)->record($this->phone, ['slot' => 1, 'from' => 'bKash', 'received_at' => now()->timestamp, 'body' => $body]);
+        $lib = Livewire::actingAs($this->admin)->test(\App\Livewire\Admin\Services\Library::class)->instance();
+
+        // New rule: the wallet's own cash out rule stands before it.
+        $try = $lib->trySmsRule($body, $pattern, [(string) $bkash->id]);
+        $this->assertTrue($try['fits']);
+        $this->assertSame(500.0, $try['read']['amount']);
+        $this->assertSame(['bKash: ' . \App\Models\SmsRule::where('code', 'bkacr')->value('name')], $try['earlier']);
+        $this->assertSame([1, 1], [$try['recent']['total'], $try['recent']['fits']]);
+
+        // That rule itself is first; a word it doesn't have doesn't fit; a broken pattern is not tried.
+        $this->assertSame([], $lib->trySmsRule($body, $pattern, [(string) $bkash->id], \App\Models\SmsRule::where('code', 'bkacr')->value('id'))['earlier']);
+        $this->assertFalse($lib->trySmsRule($body, '(?i)refund', [(string) $bkash->id])['fits']);
+        $this->assertNull($lib->trySmsRule($body, '(?i)broken(')['fits']);
+        $this->assertSame([$body], $lib->recentSmsForRule([(string) $bkash->id]));
+    }
+
+    public function test_sms_rule_code_is_made_from_its_name_and_every_sms_stays_last(): void
+    {
+        $bkash = Service::where('code', 'bkash')->sole();
+        $page = Livewire::actingAs($this->admin)->test(\App\Livewire\Admin\Services\Library::class)->set('tab', 'sms');
+
+        foreach (['payment_received', 'payment_received_2'] as $code) {
+            $page->set('name', 'Payment received')->set('smsPattern', '(?i)payment')->set('smsWallets', [(string) $bkash->id])
+                ->call('saveSmsRule')->assertHasNoErrors();
+            $this->assertTrue(\App\Models\SmsRule::where('code', $code)->exists());
+        }
+
+        $rule = \App\Models\SmsRule::where('code', 'payment_received')->sole();
+        $order = fn () => (int) $rule->wallets()->sole()->pivot->sort_order;
+        $this->assertLessThan(90, $order());
+        $page->call('editSmsRule', $rule->id)->set('smsPattern', '.*')->call('saveSmsRule')->assertHasNoErrors();
+        $this->assertSame(100, $order());
+        $page->call('editSmsRule', $rule->id)->set('smsPattern', '(?i)payment')->call('saveSmsRule')->assertHasNoErrors();
+        $this->assertLessThan(90, $order());
+    }
+
     public function test_new_items_are_added_and_kept_in_the_library(): void
     {
         $page = Livewire::actingAs($this->admin)->test(\App\Livewire\Admin\Services\Library::class);

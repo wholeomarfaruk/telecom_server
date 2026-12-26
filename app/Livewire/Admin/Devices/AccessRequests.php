@@ -32,13 +32,32 @@ class AccessRequests extends Component
         $this->decide($id, fn ($approval) => app(DeviceApprovalService::class)->approve($approval, auth()->user(), $note), 'Device approved');
     }
 
+    /** The browser the admin is using now: refusing it would lock them out. */
+    protected function notThisBrowser(int $id): bool
+    {
+        $here = request()->attributes->get('device');
+        if ($here && DeviceApproval::whereKey($id)->where('device_id', $here->id)->exists()) {
+            $this->dispatch('toast', ['type' => 'error', 'message' => 'You are using this device now. Do it from another approved device.']);
+
+            return false;
+        }
+
+        return true;
+    }
+
     public function reject(int $id, ?string $note = null): void
     {
+        if (! $this->notThisBrowser($id)) {
+            return;
+        }
         $this->decide($id, fn ($approval) => app(DeviceApprovalService::class)->reject($approval, auth()->user(), $note), 'Request rejected');
     }
 
     public function revoke(int $id, ?string $note = null): void
     {
+        if (! $this->notThisBrowser($id)) {
+            return;
+        }
         $this->decide($id, fn ($approval) => app(DeviceApprovalService::class)->revoke($approval, auth()->user(), $note), 'Access revoked — the device is signed out');
     }
 
@@ -48,14 +67,17 @@ class AccessRequests extends Component
         abort_unless(auth()->user()->can('device_access.manage'), 403);
 
         $enabled = ! $approvals->enabled();
+        if ($enabled && ($here = request()->attributes->get('device'))) {
+            $approvals->approveBrowser($here, auth()->user(), request()->ip(), 'Turned approval on from here');
+        }
         $approvals->setEnabled($enabled);
 
         activity('devices')->causedBy(auth()->user())->event('updated')
             ->log('Device approval ' . ($enabled ? 'required' : 'turned off'));
 
         $this->dispatch('toast', ['type' => $enabled ? 'success' : 'warning', 'message' => $enabled
-            ? 'Device approval is now required to sign in'
-            : 'Device approval turned off — any device can sign in']);
+            ? 'On: only approved devices can open the site'
+            : 'Device approval turned off — any device can open the site']);
     }
 
     protected function decide(int $id, \Closure $action, string $message): void
@@ -74,11 +96,13 @@ class AccessRequests extends Component
         $status = in_array($this->status, DeviceApproval::STATUSES, true) ? $this->status : 'pending';
 
         $requests = DeviceApproval::query()
-            ->with(['user:id,name,email', 'device', 'decidedBy:id,name'])
+            ->with(['user:id,name,email', 'device.user:id,name', 'decidedBy:id,name'])
             ->where('status', $status)
             ->when(in_array($this->source, ['web', 'app'], true), fn ($q) => $q->where('source', $this->source))
             ->when($search !== '', fn ($q) => $q->where(fn ($s) => $s
                 ->where('request_ip', 'like', "%{$search}%")
+                ->orWhere('request_meta->name', 'like', "%{$search}%")
+                ->when(ctype_digit(ltrim($search, '#')), fn ($q) => $q->orWhere('id', (int) ltrim($search, '#')))
                 ->orWhereHas('user', fn ($u) => $u->where('name', 'like', "%{$search}%")->orWhere('email', 'like', "%{$search}%"))
                 ->orWhereHas('device', fn ($d) => $d->where('device_brand', 'like', "%{$search}%")
                     ->orWhere('device_model', 'like', "%{$search}%")

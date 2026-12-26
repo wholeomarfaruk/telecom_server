@@ -37,6 +37,8 @@ class Dashboard extends Component
             'shop' => $shop,
             'allShops' => ! $shop && Shops::count() > 1,
             'canTx' => $canTx,
+            'noProfit' => Shops::hides('profit'),
+            'noSms' => Shops::hides('sms'),
             'today' => $canTx ? TodayStats::summary() + ['soldCount' => TodayStats::soldSince(TodayStats::dayStart())->count()] : null,
             'queue' => $canTx ? $this->queue() : null,
             'week' => $canTx ? $this->week() : collect(),
@@ -44,14 +46,19 @@ class Dashboard extends Component
                 ? Transaction::query()->inShop()->with(['product', 'wallet'])->latest('id')->limit(8)->get()
                 : collect(),
             'cash' => $shop && $user->can('cash.view') ? $shop->cashBalance() : null,
+            // What the shop can still send, same as on the POS.
+            'fund' => $shop && $canTx && ! Shops::hides('fund') ? app(\App\Services\Shops\FundBook::class)->available($shop) : null,
             'khata' => $user->canAny(['transaction.view', 'profile.view']) ? $this->khata() : null,
-            'phones' => $canTx || $user->can('agent.view') ? $this->phones() : null,
-            'balanceTotal' => $canTx
+            'phones' => $user->can('agent.view') || ($canTx && ! Shops::hides('phones')) ? $this->phones() : null,
+            'balanceTotal' => $canTx && ! Shops::hides('balance')
                 ? (float) AgentSimService::where('is_active', true)->whereHas('service', fn ($q) => $q->where('is_active', true))->sum('balance')
                 : null,
             'pendingPhones' => $user->can('agent.view') ? AgentDevice::where('status', AgentDevice::PENDING)->count() : 0,
             'shops' => $user->can('shop.all') && Shops::count() > 1 ? Shop::active()->orderByDesc('is_default')->orderBy('name')->get() : collect(),
             'shopToday' => $user->can('shop.all') && Shops::count() > 1 ? ShopStats::today() : [],
+            'shopFund' => $user->can('shop.all') && Shops::count() > 1
+                ? Shop::active()->get()->mapWithKeys(fn ($s) => [$s->id => app(\App\Services\Shops\FundBook::class)->available($s)])->all()
+                : [],
         ])->layout('layouts.admin.admin');
     }
 

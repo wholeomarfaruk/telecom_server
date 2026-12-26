@@ -70,10 +70,11 @@
         </div>
 
         <div class="flex-1 min-h-0 px-4">
-            {{-- Scrolls when expanded, and always on mobile. Collapsed desktop rail stays unclipped
-                 so the hover flyout submenus (absolutely positioned) can extend past it. --}}
-            <div class="h-full pb-4 scrollbar-thin scrollbar-thumb-gray-700 scrollbar-track-transparent"
-                :class="$store.sidebar.expanded ? 'overflow-y-auto' : ''">
+            {{-- Always scrolls, so a short screen never pushes the icons over the footer. The collapsed
+                 rail's name tips and flyout submenus are position: fixed (placed by the tooltip /
+                 dropdown components in admin.blade.php), so scrolling doesn't clip them. --}}
+            <div class="h-full pb-4 overflow-y-auto overflow-x-hidden scrollbar-thin scrollbar-thumb-gray-700 scrollbar-track-transparent"
+                :style="$store.sidebar.expanded ? '' : 'margin-right: -1rem; padding-right: 5px; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: #4b5563 transparent'">
 
                 <div class="mt-4 mb-1">
                     <h2 class="text-gray-500 text-md font-semibold" :class="{ 'hidden': !$store.sidebar.expanded }"
@@ -93,6 +94,7 @@
                 </a>
 
                 @can('transaction.view')
+
                 @php
                     $txNew = \App\Models\Transaction::inShop()->where('status', 'requested')->count();
                     $txUnsettled = \App\Models\Transaction::inShop()->where('status', 'unsettled')->count();
@@ -122,6 +124,24 @@
                         Transactions</h1>
                 </a>
 
+                @endcan
+                @can('agent.view')
+                @php $unreadSms = \App\Models\PhoneSms::whereNull('read_at')->count(); @endphp
+                <a href="{{ route('admin.agents.sms-inbox') }}" x-data="tooltip" x-on:mouseover="show = true"
+                    x-on:mouseleave="show = false"
+                    class="relative flex items-center hover:text-gray-200 hover:bg-gray-800 space-x-2 rounded-md p-2 cursor-pointer justify-start text-gray-400
+                    {{ Route::currentRouteName() == 'admin.agents.sms-inbox' ? 'text-gray-200 bg-gray-800' : '' }}">
+                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="h-6 w-6">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 0 1-2.25 2.25h-15a2.25 2.25 0 0 1-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25m19.5 0v.243a2.25 2.25 0 0 1-1.07 1.916l-7.5 4.615a2.25 2.25 0 0 1-2.36 0L3.32 8.91a2.25 2.25 0 0 1-1.07-1.916V6.75" />
+                    </svg>
+                    <h1 x-cloak x-bind:class="!$store.sidebar.expanded && show ? visibleClass : '' || !$store.sidebar.expanded ? 'sm:hidden' : ''">
+                        SMS Inbox</h1>
+                    @if ($unreadSms)
+                        <span x-cloak :class="$store.sidebar.expanded ? '' : 'sm:hidden'" class="ml-auto px-1.5 rounded-full text-xs bg-indigo-500 text-white">{{ $unreadSms }}</span>
+                    @endif
+                </a>
+                @endcan
+                @can('transaction.view')
                 <a href="{{ route('admin.customers.index') }}" x-data="tooltip" x-on:mouseover="show = true"
                     x-on:mouseleave="show = false"
                     class="relative flex items-center hover:text-gray-200 hover:bg-gray-800 space-x-2 rounded-md p-2 cursor-pointer justify-start text-gray-400
@@ -159,19 +179,8 @@
                         Shops</h1>
                 </a>
                 @endcanany
-                @canany(['shop.manage', 'shop.all', 'cash.view'])
-                <a href="{{ route('admin.shops.commission') }}" x-data="tooltip" x-on:mouseover="show = true"
-                    x-on:mouseleave="show = false"
-                    class="relative flex items-center hover:text-gray-200 hover:bg-gray-800 space-x-2 rounded-md p-2 cursor-pointer justify-start text-gray-400
-                    {{ Route::currentRouteName() == 'admin.shops.commission' ? 'text-gray-200 bg-gray-800' : '' }}">
-                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="h-6 w-6">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="m9 14.25 6-6m4.5-3.493V21.75l-3.75-1.5-3.75 1.5-3.75-1.5-3.75 1.5V4.757c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0 1 11.186 0c1.1.128 1.907 1.077 1.907 2.185ZM9.75 9h.008v.008H9.75V9Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Zm4.125 4.5h.008v.008h-.008V13.5Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z" />
-                    </svg>
-                    <h1 x-cloak x-bind:class="!$store.sidebar.expanded && show ? visibleClass : '' || !$store.sidebar.expanded ? 'sm:hidden' : ''">
-                        Shop commission</h1>
-                </a>
-                @endcanany
 
+                @can('upload.manage')
                 <a href="{{ route('admin.uploads') }}" x-data="tooltip" x-on:mouseover="show = true"
                     x-on:mouseleave="show = false"
                     class="relative flex items-center hover:text-gray-200 hover:bg-gray-800 space-x-2 rounded-md p-2 cursor-pointer justify-start text-gray-400
@@ -184,8 +193,10 @@
                     <h1 x-cloak x-bind:class="!$store.sidebar.expanded && show ? visibleClass : '' || !$store.sidebar.expanded ? 'sm:hidden' : ''">
                         Uploads</h1>
                 </a>
+                @endcan
 
                 {{-- Profiles: master profiles + login accounts (Users) --}}
+                @canany(['profile.view', 'user.view', 'profile_type.view'])
                 @php
                     $profilesActive = str_starts_with((string) Route::currentRouteName(), 'admin.profiles.')
                         || Route::currentRouteName() === 'admin.users';
@@ -230,10 +241,12 @@
                                 </a>
                             @endforeach
                         @endcan
+                        @can('user.view')
                         <a href="{{ route('admin.users') }}"
                             class="block hover:text-gray-200 cursor-pointer {{ Route::currentRouteName() === 'admin.users' ? 'text-gray-200' : '' }}">
                             Users
                         </a>
+                        @endcan
                         @can('profile_type.view')
                             <a href="{{ route('admin.profiles.types') }}"
                                 class="block hover:text-gray-200 cursor-pointer {{ Route::currentRouteName() === 'admin.profiles.types' ? 'text-gray-200' : '' }}">
@@ -242,12 +255,16 @@
                         @endcan
                     </div>
                 </div>
+                @endcanany
 
+                @canany(array_merge(['role.view', 'panel.view', 'device.view', 'device_block.view', 'device_access.view', 'agent.view', 'service.view', 'shop.manage', 'shop.all', 'cash.view', 'request_monitor.view', 'activity_log.view'], ['site_settings.manage', 'developer_tools.view', 'system_health.view', 'license_configuration.view', 'media_settings.view', 'queue_setup.view', 'sms_configuration.view', 'email_configuration.view', 'notification_configuration.view']))
                 <div class="mt-4 mb-1">
                     <h2 class="text-gray-500 text-md font-semibold" :class="{ 'hidden': !$store.sidebar.expanded }"
                         x-transition>Settings</h2>
                 </div>
+                @endcanany
 
+                @canany(['role.view', 'panel.view'])
                 @php
                     $permissionsActive = in_array(Route::currentRouteName(), [
                         'admin.roles.list', 'admin.roles.create', 'admin.roles.edit', 'admin.permissions.panels'
@@ -279,16 +296,21 @@
                     </div>
                     <div x-cloak x-show="open" @click.outside="open=false"
                         :class="$store.sidebar.expanded ? expandedClass : shrinkedClass" class="text-gray-400 space-y-3">
+                        @can('role.view')
                         <a href="{{ route('admin.roles.list') }}"
                             class="block hover:text-gray-200 cursor-pointer {{ in_array(Route::currentRouteName(), ['admin.roles.list', 'admin.roles.create', 'admin.roles.edit']) ? 'text-gray-200' : '' }}">
                             Roles
                         </a>
+                        @endcan
+                        @can('panel.view')
                         <a href="{{ route('admin.permissions.panels') }}"
                             class="block hover:text-gray-200 cursor-pointer {{ Route::currentRouteName() === 'admin.permissions.panels' ? 'text-gray-200' : '' }}">
                             Panels
                         </a>
+                        @endcan
                     </div>
                 </div>
+                @endcanany
 
                 @canany(['device.view', 'device_block.view', 'device_access.view'])
                 @php $devicesActive = str_starts_with((string) Route::currentRouteName(), 'admin.devices.'); @endphp
@@ -335,10 +357,10 @@
                 </div>
                 @endcanany
 
-                @canany(['agent.view', 'service.view'])
+                @if (auth()->user()->canAny(['agent.view', 'service.view', 'shop.manage', 'shop.all']) || (auth()->user()->can('cash.view') && ! \App\Services\Shops\Shops::hides('profit')))
                 @php
-                    $agentsActive = str_starts_with((string) Route::currentRouteName(), 'admin.agents.') || in_array(Route::currentRouteName(), ['admin.services.index', 'admin.services.display', 'admin.wallets.index', 'admin.wallets.library'], true);
-                    $pendingAgents = \App\Models\AgentDevice::where('status', 'pending')->count();
+                    $agentsActive = in_array(Route::currentRouteName(), ['admin.agents.index', 'admin.agents.show', 'admin.agents.sims'], true) || in_array(Route::currentRouteName(), ['admin.services.index', 'admin.services.display', 'admin.wallets.index', 'admin.wallets.library', 'admin.shops.commission'], true);
+                    $pendingAgents = auth()->user()->can('agent.view') ? \App\Models\AgentDevice::where('status', 'pending')->count() : 0;
                 @endphp
                 <div x-data="dropdown" x-init="open = {{ $agentsActive ? 'true' : 'false' }} && $store.sidebar.expanded" class="relative">
                     <div @click="toggle('agents')" x-data="tooltip" @mouseover="show = true" @mouseleave="show = false"
@@ -370,14 +392,6 @@
                             </a>
                             <a href="{{ route('admin.agents.sims') }}"
                                 class="block hover:text-gray-200 cursor-pointer {{ Route::currentRouteName() === 'admin.agents.sims' ? 'text-gray-200' : '' }}">All SIMs</a>
-                            <a href="{{ route('admin.agents.sms-inbox') }}"
-                                class="flex items-center justify-between gap-2 hover:text-gray-200 cursor-pointer {{ Route::currentRouteName() === 'admin.agents.sms-inbox' ? 'text-gray-200' : '' }}">
-                                SMS Inbox
-                                @php $unreadSms = \App\Models\PhoneSms::whereNull('read_at')->count(); @endphp
-                                @if ($unreadSms)
-                                    <span class="px-1.5 rounded-full text-xs bg-indigo-500 text-white">{{ $unreadSms }}</span>
-                                @endif
-                            </a>
                         @endcan
                         @can('service.view')
                             <a href="{{ route('admin.services.index') }}"
@@ -389,9 +403,13 @@
                             <a href="{{ route('admin.wallets.library') }}"
                                 class="block hover:text-gray-200 cursor-pointer {{ Route::currentRouteName() === 'admin.wallets.library' ? 'text-gray-200' : '' }}">Library</a>
                         @endcan
+                        @if (auth()->user()->canAny(['shop.manage', 'shop.all']) || (auth()->user()->can('cash.view') && ! \App\Services\Shops\Shops::hides('profit')))
+                            <a href="{{ route('admin.shops.commission') }}"
+                                class="block hover:text-gray-200 cursor-pointer {{ Route::currentRouteName() === 'admin.shops.commission' ? 'text-gray-200' : '' }}">Commission</a>
+                        @endif
                     </div>
                 </div>
-                @endcanany
+                @endif
 
                 @can('request_monitor.view')
                 <a href="{{ route('admin.request-monitor') }}" x-data="tooltip" x-on:mouseover="show = true"
@@ -406,6 +424,7 @@
                 </a>
                 @endcan
 
+                @can('activity_log.view')
                 <a href="{{ route('admin.activity-log') }}" x-data="tooltip" x-on:mouseover="show = true"
                     x-on:mouseleave="show = false"
                     class="relative flex items-center hover:text-gray-200 hover:bg-gray-800 space-x-2 rounded-md p-2 cursor-pointer justify-start text-gray-400
@@ -416,7 +435,9 @@
                     <h1 x-cloak x-bind:class="!$store.sidebar.expanded && show ? visibleClass : '' || !$store.sidebar.expanded ? 'sm:hidden' : ''">
                         Activity Log</h1>
                 </a>
+                @endcan
 
+                @can('site_settings.manage')
                 <a href="{{ route('admin.site-settings') }}" x-data="tooltip" x-on:mouseover="show = true"
                     x-on:mouseleave="show = false"
                     class="relative flex items-center hover:text-gray-200 hover:bg-gray-800 space-x-2 rounded-md p-2 cursor-pointer justify-start text-gray-400
@@ -428,7 +449,9 @@
                     <h1 x-cloak x-bind:class="!$store.sidebar.expanded && show ? visibleClass : '' || !$store.sidebar.expanded ? 'sm:hidden' : ''">
                         Site Settings</h1>
                 </a>
+                @endcan
 
+                @canany(['site_settings.manage', 'developer_tools.view', 'system_health.view', 'license_configuration.view', 'media_settings.view', 'queue_setup.view', 'sms_configuration.view', 'email_configuration.view', 'notification_configuration.view'])
                 @php
                     $languagesActive = in_array(Route::currentRouteName(), [
                         'admin.settings.languages', 'admin.settings.languages.create', 'admin.settings.languages.edit'
@@ -466,10 +489,12 @@
                     </div>
                     <div x-cloak x-show="open" @click.outside="open=false"
                         :class="$store.sidebar.expanded ? expandedClass : shrinkedClass" class="text-gray-400 space-y-3">
+                        @can('site_settings.manage')
                         <a href="{{ route('admin.settings.languages') }}"
                             class="block hover:text-gray-200 cursor-pointer {{ $languagesActive ? 'text-gray-200' : '' }}">
                             Languages
                         </a>
+                        @endcan
                         @can('developer_tools.view')
                         <a href="{{ route('admin.settings.advance.developer-tools') }}"
                             class="block hover:text-gray-200 cursor-pointer {{ Route::currentRouteName() === 'admin.settings.advance.developer-tools' ? 'text-gray-200' : '' }}">
@@ -520,6 +545,7 @@
                         @endcan
                     </div>
                 </div>
+                @endcanany
 
             </div>
         </div>

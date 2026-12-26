@@ -6,17 +6,17 @@
             Saved once, used by many. Actions and wallets <b>link</b> these, so a fix here reaches every one of them.
             Need a different version for one? <i class="bx bx-copy"></i> Duplicate it.
         </p>
-        @can('service.manage')
+        @if ($tab !== 'commission' && auth()->user()->can('service.manage'))
             <button wire:click="resetForm" type="button"
                 class="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition shadow-sm">
                 <i class="bx bx-plus"></i> New {{ ['scripts' => 'USSD script', 'rules' => 'issue rules', 'sms' => 'SMS rule'][$tab] ?? '' }}
             </button>
-        @endcan
+        @endif
     </div>
 
     {{-- Tabs --}}
-    <div class="grid grid-cols-3 gap-3 mb-6">
-        @foreach (['scripts' => ['USSD scripts', 'bx-code-block'], 'rules' => ['Issue rules', 'bx-error-circle'], 'sms' => ['SMS rules', 'bx-message-square-detail']] as $key => [$label, $icon])
+    <div class="grid grid-cols-2 {{ count($tabs) > 3 ? 'lg:grid-cols-4' : 'lg:grid-cols-3' }} gap-3 mb-6">
+        @foreach (array_intersect_key(['scripts' => ['USSD scripts', 'bx-code-block'], 'rules' => ['Issue rules', 'bx-error-circle'], 'sms' => ['SMS rules', 'bx-message-square-detail'], 'commission' => ['Commission rules', 'bx-gift']], array_flip($tabs)) as $key => [$label, $icon])
             <button type="button" wire:click="$set('tab', '{{ $key }}')"
                 class="text-left bg-white rounded-xl border px-4 py-3 transition {{ $tab === $key ? 'border-indigo-400 ring-1 ring-indigo-400' : 'border-gray-200 hover:border-gray-300' }}">
                 <p class="text-xs text-gray-400"><i class="bx {{ $icon }}"></i> {{ $label }}</p>
@@ -25,7 +25,9 @@
         @endforeach
     </div>
 
-    @if ($tab === 'sms')
+    @if ($tab === 'commission')
+        <livewire:admin.services.commission-rules />
+    @elseif ($tab === 'sms')
         <div class="grid lg:grid-cols-5 gap-6">
         <div class="lg:col-span-3 bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden self-start">
             <div class="px-5 py-4 border-b border-gray-100 text-xs text-gray-400">
@@ -46,7 +48,7 @@
                                 @else
                                     <span class="text-amber-600">No wallet uses it</span>
                                 @endif
-                                · <code class="font-mono text-gray-400 break-all">{{ $rule->pattern }}</code>
+                                · <span wire:ignore wire:key="words-{{ $rule->id }}-{{ md5($rule->pattern) }}" x-data x-text="$smsWords(@js($rule->pattern))" class="text-gray-500 break-words">{{ $rule->pattern }}</span>
                             </p>
                         </div>
                         @can('service.manage')
@@ -89,16 +91,17 @@
                         @error('name') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
                     </div>
                     <div>
-                        <label class="block text-xs font-medium text-gray-600 mb-1.5">Code <span class="text-red-500">*</span></label>
-                        <input wire:model="smsCode" type="text" placeholder="cash_out_in" class="{{ $input }} font-mono">
+                        <label class="block text-xs font-medium text-gray-600 mb-1.5">Code</label>
+                        <input wire:model="smsCode" type="text" placeholder="auto" class="{{ $input }} font-mono">
                         @error('smsCode') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
                     </div>
                 </div>
                 <div>
-                    <label class="block text-xs font-medium text-gray-600 mb-1.5">SMS matches (regex) <span class="text-red-500">*</span></label>
-                    <input wire:model="smsPattern" type="text" placeholder="(?i)cash\s*-?\s*out\b.*(\bfrom\b|received)" spellcheck="false" class="{{ $input }} font-mono text-xs">
+                    <label class="block text-xs font-medium text-gray-600 mb-1.5">Which SMS? <span class="text-red-500">*</span></label>
+                    <div wire:key="sms-rule-builder-{{ $editId ?? 'new' }}">
+                        @include('livewire.admin.services.partials.sms-rule-builder', ['model' => 'smsPattern', 'props' => ['does' => 'smsDoes', 'name' => 'name', 'wallets' => 'smsWallets'], 'ruleId' => $editId])
+                    </div>
                     @error('smsPattern') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
-                    <p class="text-xs text-gray-400 mt-1"><code>(?i)</code> = ignore case · <code>.*</code> = anything · <code>a|b</code> = either · <code>.</code> alone = every SMS (last rule)</p>
                 </div>
                 <div class="grid grid-cols-2 gap-3">
                     <div>
@@ -219,10 +222,11 @@
                     </div>
                     <div>
                         @if ($tab === 'rules')
-                            <label class="block text-xs font-medium text-gray-600 mb-1.5">Rules (JSON) <span class="text-red-500">*</span></label>
-                            <textarea wire:model="json" rows="12" spellcheck="false" class="{{ $input }} font-mono text-xs"></textarea>
+                            <label class="block text-xs font-medium text-gray-600 mb-1.5">When the screen says … <span class="text-red-500">*</span></label>
+                            <div wire:key="rules-editor-library-{{ $editId ?? 'new' }}">
+                                @include('livewire.admin.services.partials.rules-editor', ['model' => 'json'])
+                            </div>
                             @error('json') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
-                            <p class="text-xs text-gray-400 mt-1">match (regex) — action: reply · reply_option · ask_user · abort · retry · wait</p>
                         @else
                             <label class="block text-xs font-medium text-gray-600 mb-1.5">Steps <span class="text-red-500">*</span></label>
                             <div wire:key="steps-editor-library-{{ $editId ?? 'new' }}">

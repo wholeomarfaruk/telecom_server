@@ -17,6 +17,12 @@ return [
 
     'version' => env('APP_VERSION', '1.2.0'),
 
+    // First login made by db:seed on a new install (DatabaseSeeder).
+    'superadmin' => [
+        'email' => env('SUPERADMIN_EMAIL', 'superadmin@gmail.com'),
+        'password' => env('SUPERADMIN_PASSWORD'),
+    ],
+
     /*
     |--------------------------------------------------------------------------
     | License Enforcement

@@ -57,7 +57,7 @@ class SettingsSeeder extends Seeder
         ];
 
         foreach ($defaults as $setting) {
-            Setting::updateOrCreate(
+            Setting::firstOrCreate(
                 ['group' => $setting['group'], 'key' => $setting['key']],
                 $setting
             );

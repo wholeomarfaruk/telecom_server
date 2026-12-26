@@ -34,7 +34,7 @@
                         <span class="px-1.5 py-0.5 rounded font-medium {{ $doesColor[$rule->does] ?? '' }}">{{ $rule->doesLabel() }}</span>
                         @if ($rule->product) · <span class="text-indigo-600">→ {{ $rule->product->name }}</span> @endif
                         @if ($rule->does === 'money_in') · {{ $rule->needs_account ? 'only SIMs with this wallet' : 'any SIM' }} @endif
-                        · <code class="font-mono text-gray-500 break-all">{{ $rule->pattern }}</code>
+                        · <span wire:ignore wire:key="words-{{ $rule->id }}-{{ md5($rule->pattern) }}" x-data x-text="$smsWords(@js($rule->pattern))" class="text-gray-600 break-words">{{ $rule->pattern }}</span>
                     </p>
                 </div>
                 @can('service.manage')
@@ -137,8 +137,8 @@
                     @error('ruleName') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
                 </div>
                 <div>
-                    <label class="block text-xs font-medium text-gray-600 mb-1.5">Code <span class="text-red-500">*</span></label>
-                    <input wire:model="ruleCode" type="text" placeholder="bkacr" class="{{ $input }} font-mono">
+                    <label class="block text-xs font-medium text-gray-600 mb-1.5">Code</label>
+                    <input wire:model="ruleCode" type="text" placeholder="auto" class="{{ $input }} font-mono">
                     @error('ruleCode') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
                 </div>
                 <div>
@@ -148,10 +148,11 @@
                 </div>
             </div>
             <div>
-                <label class="block text-xs font-medium text-gray-600 mb-1.5">SMS matches (regex) <span class="text-red-500">*</span></label>
-                <input wire:model="rulePattern" type="text" placeholder="(?i)cash\s*-?\s*out\b.*(\bfrom\b|received)" spellcheck="false" class="{{ $input }} font-mono text-xs">
+                <label class="block text-xs font-medium text-gray-600 mb-1.5">Which SMS? <span class="text-red-500">*</span></label>
+                <div wire:key="sms-rule-builder-{{ $actionsServiceId }}-{{ $ruleId ?? 'new' }}">
+                    @include('livewire.admin.services.partials.sms-rule-builder', ['model' => 'rulePattern', 'props' => ['does' => 'ruleDoes', 'name' => 'ruleName', 'order' => 'ruleOrder'], 'ruleId' => $ruleId, 'walletId' => $actionsServiceId])
+                </div>
                 @error('rulePattern') <p class="text-xs text-red-500 mt-1">{{ $message }}</p> @enderror
-                <p class="text-xs text-gray-400 mt-1"><code>(?i)</code> = ignore case · <code>.*</code> = anything · <code>\b</code> = word edge · <code>a|b</code> = either · <code>.</code> alone = every SMS (use as the last rule)</p>
             </div>
             <div class="grid sm:grid-cols-2 gap-3">
                 <div>

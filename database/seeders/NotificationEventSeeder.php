@@ -90,7 +90,7 @@ class NotificationEventSeeder extends Seeder
         ];
 
         foreach ($defaults as $event) {
-            NotificationEvent::updateOrCreate(
+            NotificationEvent::firstOrCreate(
                 ['event_key' => $event['event_key']],
                 $event
             );

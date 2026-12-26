@@ -5,29 +5,25 @@ namespace Tests\Feature\Auth;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
+/** Nobody opens an account by themselves: the admin adds customers and staff. */
 class RegistrationTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_registration_screen_can_be_rendered(): void
+    public function test_nobody_can_register(): void
     {
-        $response = $this->get(route('register'));
+        config(['devices.approval.enabled' => false]);
 
-        $response->assertOk();
-    }
-
-    public function test_new_users_can_register(): void
-    {
-        $response = $this->post(route('register.store'), [
+        $this->get('/register')->assertNotFound();
+        $this->post('/register', [
             'name' => 'John Doe',
             'email' => 'test@example.com',
-            'password' => 'password',
-            'password_confirmation' => 'password',
-        ]);
+            'password' => 'password-123',
+            'password_confirmation' => 'password-123',
+        ])->assertNotFound();
 
-        $response->assertSessionHasNoErrors()
-            ->assertRedirect(route('dashboard', absolute: false));
-
-        $this->assertAuthenticated();
+        $this->assertGuest();
+        $this->assertDatabaseMissing('users', ['email' => 'test@example.com']);
+        $this->get('/login')->assertOk();
     }
 }

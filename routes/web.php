@@ -2,11 +2,6 @@
 
 use Illuminate\Support\Facades\Route;
 
-// Public website: translated content + RTL/LTR direction based on the visitor's
-// chosen language (cookie-driven, see App\Http\Middleware\SetFrontendLocale),
-// plus a staff-bypass for maintenance mode. This must run inside the `web`
-// group (after StartSession) so auth()->check() actually reflects the
-// visitor's session — the global middleware stack runs before sessions start.
 // Second sign-in step for email / SMS one-time codes (after a correct
 // password — see App\Actions\Fortify\RedirectIfTwoFactorAuthenticatable).
 Route::middleware('guest')
@@ -28,10 +23,10 @@ Route::post('/device-signal', [\App\Http\Controllers\DeviceSignalController::cla
     ->middleware('throttle:10,1')
     ->name('device-signal');
 
-Route::middleware([
-    \App\Http\Middleware\SetFrontendLocale::class,
-    \App\Http\Middleware\PreventPublicMaintenanceForStaff::class,
-])->group(function () {
-    // Public website (moved off "/" — the root is the customer panel).
-    Route::get('/site', \App\Livewire\Website\Home\Home::class)->name('home');
-});
+// An unapproved browser asks the admin for approval (EnsureDeviceApproved shows the form).
+Route::post('/device-access', \App\Http\Controllers\DeviceAccessController::class)
+    ->middleware('throttle:5,1')
+    ->name('device-access');
+
+// The public website is gone; old links land on the customer panel.
+Route::redirect('/site', '/');

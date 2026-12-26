@@ -359,13 +359,14 @@ class CustomerDetail extends Component
     protected function totals(): array
     {
         $tx = Transaction::where('profile_id', $this->profile->id)->whereNotIn('status', [Transaction::FAILED, Transaction::CANCELLED]);
-        $done = (clone $tx)->whereIn('status', [Transaction::SUCCESSFUL, Transaction::SETTLED])->get();
+        $done = (clone $tx)->whereIn('status', [Transaction::SUCCESSFUL, Transaction::SETTLED])
+            ->when(\App\Services\Shops\Shops::walletProfitHidden(), fn ($q) => $q->with('shopCommissions'))->get();
 
         return [
             'count' => $done->count(),
             'out' => (float) $done->where('direction', '-')->sum('amount'),
             'in' => (float) $done->where('direction', '+')->sum('amount'),
-            'profit' => round($done->sum(fn (Transaction $t) => $t->profit() ?? 0), 2),
+            'profit' => round($done->sum(fn (Transaction $t) => $t->shownProfit() ?? 0), 2),
             'dues' => (clone $tx)->where('payment_status', Transaction::PAY_DUE)->orderBy('id')->get(),
         ];
     }

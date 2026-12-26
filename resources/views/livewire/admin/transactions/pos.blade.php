@@ -37,10 +37,11 @@
 
     {{-- ── Header: today's numbers · phones · tools ── --}}
     <div class="flex flex-wrap items-center gap-2 mb-3">
-        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 flex-1 min-w-[16rem]">
-            @foreach ([['Sold today', $stats['sold'], 'text-gray-800', 'bx-up-arrow-alt'], ['Received today', $stats['received'], 'text-emerald-600', 'bx-down-arrow-alt'], ['Unsettled', $stats['unsettled'], 'text-orange-600', 'bx-time'], ['Due', $stats['due'], 'text-red-500', 'bx-error-circle'], ['Profit today', $stats['profit'], 'text-indigo-600', 'bx-gift']] as [$label, $value, $color, $icon])
+        <div class="grid grid-cols-2 sm:grid-cols-3 {{ \App\Services\Shops\Shops::hides('profit') ? 'lg:grid-cols-4' : 'lg:grid-cols-5' }} gap-2 flex-1 min-w-[16rem] lg:min-w-[40rem]">
+            @foreach ([['Sale today', $stats['sold'], 'text-gray-800', 'bx-up-arrow-alt'], ['Received today', $stats['received'], 'text-emerald-600', 'bx-down-arrow-alt'], ['Unsettled', $stats['unsettled'], 'text-orange-600', 'bx-time'], ['Due', $stats['due'], 'text-red-500', 'bx-error-circle'], ['Profit today', $stats['profit'], 'text-indigo-600', 'bx-gift']] as [$label, $value, $color, $icon])
+                @continue($loop->last && \App\Services\Shops\Shops::hides('profit'))
                 <div class="bg-white rounded-xl border border-gray-200 px-3 py-2 {{ $loop->last ? 'hidden lg:block' : '' }}"
-                    @if ($loop->last) title="Service charge {{ $tk($stats['charges']) }} + commission {{ $tk($stats['commission']) }} − fees {{ $tk($stats['fees']) }}" @endif>
+                    @if ($loop->last) title="{{ 'Service charge ' . $tk($stats['charges']) . ' + commission ' . $tk($stats['commission']) . ' − fees ' . $tk($stats['fees']) }}" @endif>
                     <p class="flex items-center gap-1 text-[11px] text-gray-400 truncate"><i class="bx {{ $icon }}"></i> {{ $label }}</p>
                     <p class="text-base font-semibold leading-tight {{ $color }}">{{ $tk($value) }}</p>
                 </div>
@@ -71,20 +72,20 @@
                     <i class="bx bx-wallet text-base text-gray-400"></i> Drawer <span class="font-semibold text-gray-800">{{ $tk($cashInDrawer) }}</span>
                 </a>
             @endif
-            {{-- Phones online --}}
-            <a href="{{ route('admin.agents.index') }}" wire:navigate title="Phones"
-                class="h-10 max-w-full min-w-0 overflow-hidden inline-flex items-center gap-2 px-3 rounded-xl border border-gray-200 bg-white text-xs font-medium text-gray-600 hover:bg-gray-50">
-                <i class="bx bx-mobile-alt text-base text-gray-400 shrink-0"></i>
-                @forelse ($phones->take(3) as $p)
-                    <span class="inline-flex items-center gap-1 min-w-0 max-w-[8rem]" title="{{ $p['name'] }} · {{ $p['online'] ? 'online' : 'offline' }}">
-                        <span class="w-2 h-2 rounded-full shrink-0 {{ $p['online'] ? 'bg-emerald-500' : 'bg-red-500 animate-pulse' }}"></span>
-                        <span class="truncate">{{ $p['name'] }}</span>
-                    </span>
-                @empty
-                    <span class="text-amber-600">No phone</span>
-                @endforelse
-                @if ($phones->count() > 3) <span class="text-gray-400 shrink-0">+{{ $phones->count() - 3 }}</span> @endif
-            </a>
+            {{-- Phones: how many are online / offline (Shops → What they see) --}}
+            @if ($phones !== null)
+                @php [$on, $off] = $phones->partition(fn ($p) => $p['online']); @endphp
+                <a @can('agent.view') href="{{ route('admin.agents.index') }}" wire:navigate @endcan title="{{ $phones->map(fn ($p) => $p['name'] . ' · ' . ($p['online'] ? 'online' : 'offline'))->implode("\n") ?: 'Phones' }}"
+                    class="h-10 inline-flex items-center gap-2.5 px-3 rounded-xl border border-gray-200 bg-white text-xs font-medium text-gray-600 whitespace-nowrap hover:bg-gray-50">
+                    <i class="bx bx-mobile-alt text-base text-gray-400"></i>
+                    @if ($phones->isEmpty())
+                        <span class="text-amber-600">No phone</span>
+                    @else
+                        <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500"></span> {{ $on->count() }} online</span>
+                        <span class="inline-flex items-center gap-1 {{ $off->isNotEmpty() ? 'text-red-600' : 'text-gray-400' }}"><span class="w-2 h-2 rounded-full {{ $off->isNotEmpty() ? 'bg-red-500' : 'bg-gray-300' }}"></span> {{ $off->count() }} offline</span>
+                    @endif
+                </a>
+            @endif
             <button type="button" @click="toggleSound()" :title="sound ? 'Sound on' : 'Sound off'"
                 class="w-10 h-10 inline-flex items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-500 hover:bg-gray-50">
                 <i class="bx text-xl" :class="sound ? 'bx-volume-full' : 'bx-volume-mute'"></i>
@@ -109,15 +110,19 @@
             <i class="bx bx-down-arrow-circle text-lg"></i> Cash out
             @if ($counts['cashout']) <span class="px-1.5 rounded-full text-xs bg-emerald-600 text-white">{{ $counts['cashout'] }}</span> @endif
         </button>
+        @if (in_array('sms', $drawers, true))
         <button type="button" wire:click="openDrawer('sms')"
             class="shrink-0 h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border text-sm font-medium {{ $attention ? 'border-orange-300 bg-orange-50 text-orange-700' : 'border-gray-200 bg-white text-gray-600' }}">
             <i class="bx bx-message-square-detail text-lg"></i> SMS
             @if ($attention) <span class="px-1.5 rounded-full text-xs bg-orange-500 text-white">{{ $attention }}</span> @endif
         </button>
+        @endif
+        @if (in_array('balance', $drawers, true))
         <button type="button" wire:click="openDrawer('balance')"
             class="shrink-0 h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border border-gray-200 bg-white text-sm font-medium text-gray-600">
             <i class="bx bx-wallet text-lg"></i> {{ $tk($balanceTotal) }}
         </button>
+        @endif
         @if ($gaps->isNotEmpty())
             <button type="button" wire:click="openDrawer('gaps')"
                 class="shrink-0 h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border border-amber-300 bg-amber-50 text-sm font-medium text-amber-700">
@@ -135,25 +140,6 @@
     {{-- ── Work area: one screen on a laptop (each column scrolls inside) ── --}}
     <div class="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1fr)_23rem] xl:h-[calc(100dvh-12.5rem)] xl:min-h-[30rem]">
     <div class="flex flex-col min-h-0 gap-3">
-        {{-- One tap: a service → Add request at the number step --}}
-        @can('transaction.create')
-            @if ($tiles->count())
-                <div class="shrink-0 flex gap-2 overflow-x-auto pb-1">
-                    @foreach ($tiles as $tile)
-                        <button type="button" wire:key="qt-{{ $tile->id }}" wire:click="openAdd({{ $tile->id }})" title="{{ $tile->product->name }}"
-                            class="shrink-0 inline-flex items-center gap-2 h-11 pl-1.5 pr-3 rounded-xl border border-gray-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/50 transition">
-                            @if ($tile->logoUrl())
-                                <img src="{{ $tile->logoUrl() }}" alt="" class="w-8 h-8 rounded-lg object-contain">
-                            @else
-                                <span class="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center text-sm font-semibold">{{ mb_substr($tile->product->name, 0, 1) }}</span>
-                            @endif
-                            <span class="text-sm font-medium text-gray-700 whitespace-nowrap">{{ $tile->product->name }}</span>
-                        </button>
-                    @endforeach
-                </div>
-            @endif
-        @endcan
-
     <div class="flex-1 min-h-0 flex flex-col bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
         {{-- Tabs --}}
         <div class="shrink-0 flex flex-wrap items-center gap-2 px-3 py-2.5 border-b border-gray-100">
@@ -197,7 +183,7 @@
                                     @if ($tx->customer_name && ! $tx->hidesNumber()) · {{ $tx->customer_name }} @endif
                                     @if ($tx->face_score !== null) <i class="bx bx-face text-indigo-500" title="Customer known by face on the tablet ({{ number_format((float) $tx->face_score * 100) }}% sure). Check it is them."></i> @endif
                                     @if ($tx->channel === 'customer') · <span class="text-indigo-500">customer</span> @endif
-                                    @if ($tx->phone) · {{ $tx->simLabel() }} @endif
+                                    @if ($tx->phone && ! \App\Services\Shops\Shops::hides('sim')) · {{ $tx->simLabel() }} @endif
                                 </span>
                             </span>
                         </button>
@@ -277,7 +263,7 @@
                     @endif
                     @if ($tx->status_reason && in_array($tx->status, ['pending', 'processing', 'review', 'failed', 'cancelled'], true))
                         <p class="mt-1 text-xs {{ match ($tx->status) { 'pending' => 'text-gray-400', 'processing' => 'text-indigo-500', default => 'text-orange-600' } }} pl-12 sm:pl-[3.25rem]">
-                            @if ($tx->status === 'processing' && str_contains($tx->status_reason, 'running')) <i class="bx bx-loader-alt bx-spin"></i> @endif{{ $tx->status_reason }}
+                            @if ($tx->status === 'processing' && str_contains($tx->status_reason, 'running')) <i class="bx bx-loader-alt bx-spin"></i> @endif{{ $tx->shownText($tx->status_reason) }}
                         </p>
                     @endif
                     {{-- In Bangla: what it means / what to do. Waiting ones only when staff must act (a repeat, after the PIN …). --}}
@@ -323,6 +309,7 @@
             </div>
         </div>
 
+        @if (in_array('sms', $drawers, true))
         <div x-data="{ flash: false }" x-on:pos-new-sms.window="flash = true; if ($event.detail.attention) beep(); if ($event.detail.fake) { setTimeout(() => beep(), 300); setTimeout(() => beep(), 600); } setTimeout(() => flash = false, 6000)"
             :class="flash ? 'ring-4 ring-sky-200 border-sky-400' : 'border-gray-200'"
             class="xl:flex-[2] min-h-0 flex flex-col bg-white rounded-2xl shadow-sm border overflow-hidden transition">
@@ -343,11 +330,14 @@
             </div>
         </div>
 
+        @endif
+
         @include('livewire.admin.transactions.partials.shared-proofs', ['shared' => $shared])
 
         @include('livewire.admin.transactions.partials.balance-gaps', ['gaps' => $gaps])
 
         {{-- Balances: compact, all at a glance --}}
+        @if (in_array('balance', $drawers, true))
         <div class="shrink-0 bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
             <button type="button" wire:click="openDrawer('balance')" class="w-full flex items-center gap-2 px-4 py-2.5 border-b border-gray-100 hover:bg-gray-50 text-left">
                 <i class="bx bx-wallet text-xl text-indigo-600"></i>
@@ -377,6 +367,7 @@
                 @endforelse
             </div>
         </div>
+        @endif
     </aside>
     </div>
 
@@ -389,6 +380,7 @@
             class="absolute right-0 top-0 h-full w-full max-w-md bg-white shadow-2xl flex flex-col">
             <div class="flex items-center gap-1 px-3 py-3 border-b border-gray-100">
                 @foreach (['cashout' => ['Cash out', 'bx-down-arrow-circle', $counts['cashout']], 'sms' => ['SMS', 'bx-message-square-detail', $attention], 'balance' => ['Balance', 'bx-wallet', 0], 'gaps' => ['Gaps', 'bx-error', $gaps->count()]] as $key => [$label, $icon, $badge])
+                    @continue(! in_array($key, $drawers, true))
                     <button type="button" wire:click="openDrawer('{{ $key }}')"
                         class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg {{ $drawer === $key ? 'bg-gray-900 text-white' : 'text-gray-600 hover:bg-gray-100' }}">
                         <i class="bx {{ $icon }}"></i> {{ $label }}
@@ -860,7 +852,7 @@
                             <select wire:model="actAccountId" class="{{ $input }} col-span-2">
                                 <option value="">Which of our accounts did it?</option>
                                 @foreach ($actAccounts as $acc)
-                                    <option value="{{ $acc->id }}">{{ \App\Services\Transactions\TransactionService::accountLabel($acc) }}{{ $acc->balance !== null ? ' · ' . $tk($acc->balance) : '' }}</option>
+                                    <option value="{{ $acc->id }}">{{ \App\Services\Transactions\TransactionService::accountLabel($acc) }}{{ $acc->balance !== null && in_array('balance', $drawers, true) ? ' · ' . $tk($acc->balance) : '' }}</option>
                                 @endforeach
                             </select>
                             <input wire:model="actTrx" type="text" placeholder="TrxID (optional)" autocomplete="off" class="{{ $input }} col-span-2 font-mono uppercase">
@@ -881,14 +873,14 @@
                                 <span class="block text-center rounded-lg border border-gray-300 px-3 py-2 text-sm peer-checked:border-red-500 peer-checked:bg-red-50 peer-checked:text-red-700">Failed</span>
                             </label>
                         </div>
-                        @if ($act->status_reason) <p class="text-xs text-orange-600">{{ $act->status_reason }}</p> @endif
+                        @if ($act->status_reason) <p class="text-xs text-orange-600">{{ $act->shownText($act->status_reason) }}</p> @endif
                         @include('livewire.admin.transactions.partials.guide-box', ['guide' => $act->guide()])
                         @if ($act->response) <p class="text-xs text-gray-500 bg-gray-50 rounded-lg p-2 whitespace-pre-line">{{ $act->response }}</p> @endif
                     @endif
                     @if ($actType === 'retry')
                         <div class="rounded-lg bg-amber-50 border border-amber-100 p-3 text-xs text-amber-800 space-y-1">
                             <p><i class="bx bx-error"></i> Send again <b>only if the money did NOT go</b>: check the SIM's wallet ({{ $act->action?->ussd_code ?: 'USSD / app' }}) or its SMS first. Otherwise it is sent twice.</p>
-                            @if ($act->status_reason) <p class="text-gray-600">{{ $act->status_reason }}</p> @endif
+                            @if ($act->status_reason) <p class="text-gray-600">{{ $act->shownText($act->status_reason) }}</p> @endif
                         </div>
                         @include('livewire.admin.transactions.partials.guide-box', ['guide' => $act->guide()])
                         <p class="text-xs text-gray-500">It goes to any ready phone / SIM, as a new job.</p>
