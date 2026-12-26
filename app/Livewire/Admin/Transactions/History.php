@@ -76,10 +76,7 @@ class History extends Component
 
         return Transaction::query()->inShop()->visible()   // the shop picked at the top (owner: all)
             ->when($search !== '', fn ($q) => $q->where(fn ($s) => $s
-                ->where('customer_number', 'like', "%{$search}%")
-                ->orWhere('reference', 'like', "%{$search}%")
-                ->orWhere('trx_id', 'like', "%{$search}%")
-                ->orWhere('customer_name', 'like', "%{$search}%")
+                ->where(fn ($t) => $t->searchText($search))
                 ->orWhere('account_number', 'like', "%{$search}%")))
             ->when(in_array($this->kind, [Transaction::KIND_REQUEST, Transaction::KIND_CASH_OUT], true), fn ($q) => $q->where('kind', $this->kind))
             ->when($this->status !== '', fn ($q) => $q->where('status', $this->status))

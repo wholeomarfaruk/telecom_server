@@ -176,9 +176,9 @@
                             <span class="min-w-0 flex-1">
                                 <span class="block text-sm font-medium text-gray-800 truncate">{{ $tx->title() }}</span>
                                 <span class="block text-[11px] text-gray-400 truncate">
-                                    <span class="font-mono text-gray-500">{{ $tx->customer_number ?? '—' }}</span>
+                                    <span class="font-mono text-gray-500">{{ $tx->shownNumber() ?? '—' }}</span>
                                     · {{ local_time($tx->created_at)?->format('d M, h:i A') }}
-                                    @if ($tx->customer_name) · {{ $tx->customer_name }} @endif
+                                    @if ($tx->customer_name && ! $tx->hidesNumber()) · {{ $tx->customer_name }} @endif
                                 </span>
                             </span>
                             <span class="shrink-0 text-right">

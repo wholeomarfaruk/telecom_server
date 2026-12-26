@@ -15,6 +15,7 @@ use App\Models\User;
 use App\Services\Agents\AgentMessenger;
 use App\Services\Routing\ServiceRouter;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 
 /**
@@ -891,10 +892,12 @@ class TransactionService
     /** Optionally records who the customer was (Master profile). */
     /**
      * @param  float|null  $paidOut  cash given to the customer (1000 in, ৳985 given); null = the service's rules
+     * @param  string|null  $said  the number the customer said (last 3 digits or more), where it is hidden
      */
-    public function settle(Transaction $tx, User $by, ?string $pin, ?int $profileId = null, ?float $paidOut = null): Transaction
+    public function settle(Transaction $tx, User $by, ?string $pin, ?int $profileId = null, ?float $paidOut = null, ?string $said = null): Transaction
     {
         $this->pin->verify($by, $pin);
+        $this->checkSaidNumber($tx, $by, $said);
         if ($tx->fresh()->needsCheck()) {
             throw new TransactionException('Check this cash out first (*247# balance) — mark it Genuine or Fake.');
         }
@@ -915,6 +918,31 @@ class TransactionService
         ] + ($profile ? ['profile_id' => $profile->id, 'customer_name' => mb_substr($profile->display_name, 0, 100)] : [])
           + ($profileId === 0 ? ['profile_id' => null] : [])
           + ($tx->shop_id ? [] : ['shop_id' => Shops::forNew()]));   // came by SMS: the shop that gave the cash takes it
+    }
+
+    /**
+     * The other shops don't see the number of a cash out: the customer must say
+     * it. A few wrong tries stop it for a while, so it can't be guessed.
+     *
+     * @throws TransactionException when it doesn't match
+     */
+    public function checkSaidNumber(Transaction $tx, User $by, ?string $said): void
+    {
+        if (! $tx->hidesNumber($by)) {
+            return;
+        }
+        if (strlen(preg_replace('/\D+/', '', (string) $said)) < 3) {
+            throw new TransactionException('Enter the customer\'s number: at least the last 3 digits.');
+        }
+        $key = "cash-out-number:{$tx->id}:{$by->id}";
+        if (RateLimiter::tooManyAttempts($key, 5)) {
+            throw new TransactionException('Too many wrong numbers. Try again in ' . (int) ceil(RateLimiter::availableIn($key) / 60) . ' minutes.');
+        }
+        if (! $tx->numberMatches((string) $said)) {
+            RateLimiter::hit($key, 600);
+            throw new TransactionException('This number does not match. Don\'t give the cash — ask the customer again.');
+        }
+        RateLimiter::clear($key);
     }
 
     /**

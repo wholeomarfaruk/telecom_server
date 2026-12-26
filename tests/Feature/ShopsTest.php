@@ -227,7 +227,7 @@ class ShopsTest extends TestCase
         Livewire::actingAs($this->staff)->test(Pos::class)->set('tab', 'cashout')->assertSee($tx->reference);
 
         $this->actingAs($this->staff);
-        $this->service()->settle($tx, $this->staff, '1234', null, 985);
+        $this->service()->settle($tx, $this->staff, '1234', null, 985, '222');
         $this->assertSame($this->banani->id, $tx->fresh()->shop_id);
         $this->assertSame(-985.0, $this->drawer($this->banani), 'Banani gave ৳985 cash');
     }
@@ -454,7 +454,7 @@ class ShopsTest extends TestCase
         $this->assertSame(0.0, $this->fund($this->banani), 'not settled yet: no shop');
 
         $this->actingAs($this->staff);
-        $this->service()->settle($out, $this->staff, '1234', null, 985);
+        $this->service()->settle($out, $this->staff, '1234', null, 985, '222');
         $this->assertSame(1000.0, $this->fund($this->banani), 'cash out: fund up, cash down');
         $this->assertSame(-985.0, $this->drawer($this->banani));
     }
@@ -556,5 +556,79 @@ class ShopsTest extends TestCase
         $this->assertSame($this->banani->id, $tx->shop_id);
         $this->assertSame('cash_in_received', $tx->product?->code, 'the service from the SMS rule');
         $this->assertNull(Shops::id(), 'still looking at all shops');
+    }
+
+    // ── Cash out numbers: hidden from the other shops ───────────────────
+
+    protected function hiddenCashOut(): Transaction
+    {
+        $this->customer('Karim', '01911000222');
+        auth()->logout();
+        app(IncomingSms::class)->record($this->phone, ['slot' => 1, 'from' => 'bKash', 'received_at' => now()->timestamp,
+            'body' => 'Cash Out Tk 1,000.00 from 01911000222 successful. Balance Tk 51,004.10. TrxID COHIDE1 at 23/12/2026 21:47']);
+
+        return Transaction::cashOuts()->latest('id')->sole();
+    }
+
+    public function test_another_shop_sees_the_cash_out_but_not_the_number_until_the_customer_says_it(): void
+    {
+        $tx = $this->hiddenCashOut();
+        $this->actingAs($this->staff);
+
+        $page = Livewire::test(Pos::class)->set('tab', 'cashout')
+            ->assertSee('1,000.00')->assertSee('bKash')->assertSee(local_time($tx->created_at)->format('h:i A'))
+            ->assertDontSee('01911000222')->assertDontSee('Karim')
+            ->call('openDrawer', 'sms')->assertDontSee('01911000222')->call('openDrawer', 'cashout')->assertDontSee('01911000222')
+            ->call('openDetail', $tx->id)->assertSee('COHIDE1')->assertDontSee('01911000222')->assertDontSee('Karim')->call('closeDetail')
+            ->call('openSaveNumber', $tx->id)->assertSet('numModal', false)
+            ->call('openAction', $tx->id, 'done')->assertSet('newCustomerPhone', '')->assertSet('actProfileId', null);
+        Livewire::test(Pos::class)->set('tab', 'cashout')->set('search', '01911')->assertViewHas('rows', fn ($r) => $r->isEmpty());
+        Livewire::test(History::class)->assertSee('COHIDE1')->assertDontSee('01911000222')->assertDontSee('Karim')
+            ->set('search', '222')->assertDontSee('COHIDE1');
+        $this->get(route('admin.dashboard'))->assertOk()->assertDontSee('01911000222');
+
+        $page->call('openAction', $tx->id, 'settle')->assertSee('Check number')->assertDontSee('Confirm cash out')->assertSet('newCustomerPhone', '')
+            ->set('actPin', '1234')->call('confirmAction')->assertHasErrors('actPin')
+            ->set('actSaid', '22')->call('checkSaid')->assertHasErrors('actSaid')
+            ->set('actSaid', '223')->call('checkSaid')->assertHasErrors('actSaid')->assertDontSee('Confirm cash out')
+            ->set('actSaid', '222')->call('checkSaid')->assertHasNoErrors()->assertSee('Confirm cash out')->assertSee('Number matches')->assertSee('Karim')
+            ->set('actPin', '1234')->call('confirmAction')->assertHasNoErrors();
+        $this->assertSame(Transaction::SETTLED, $tx->fresh()->status);
+        $this->assertSame($this->banani->id, $tx->fresh()->shop_id);
+    }
+
+    public function test_the_full_number_works_too_and_guessing_is_stopped(): void
+    {
+        $tx = $this->hiddenCashOut();
+        $this->actingAs($this->staff);
+        foreach (['222', '01911000222', '+880 1911-000222', '1000222'] as $said) {
+            $this->assertTrue($tx->numberMatches($said), $said);
+        }
+        foreach (['', '22', '019', '01911000223', '11911000222'] as $said) {
+            $this->assertFalse($tx->numberMatches($said), $said);
+        }
+
+        $page = Livewire::test(Pos::class)->call('openAction', $tx->id, 'settle');
+        foreach (range(1, 5) as $i) {
+            $page->set('actSaid', "00{$i}")->call('checkSaid')->assertHasErrors('actSaid');
+        }
+        $page->set('actSaid', '222')->call('checkSaid')->assertHasErrors('actSaid')->assertSee('Too many wrong numbers');
+        $this->travel(11)->minutes();
+        $page->call('checkSaid')->assertHasNoErrors();
+    }
+
+    public function test_the_admins_own_shop_and_the_owner_see_the_number_and_settle_as_before(): void
+    {
+        $tx = $this->hiddenCashOut();
+        $this->actingAs($this->owner);
+        Livewire::test(Pos::class)->set('tab', 'cashout')->assertSee('01911000222')
+            ->call('openAction', $tx->id, 'settle')->assertDontSee('Check number')->assertSee('Confirm cash out');
+
+        $this->banani->update(['settings' => ['own_shop' => true]]);
+        $this->actingAs($this->staff);
+        Livewire::test(Pos::class)->set('tab', 'cashout')->assertSee('01911000222')
+            ->call('openAction', $tx->id, 'settle')->assertDontSee('Check number')
+            ->set('actPin', '1234')->call('confirmAction')->assertHasNoErrors();
+        $this->assertSame(Transaction::SETTLED, $tx->fresh()->status);
     }
 }

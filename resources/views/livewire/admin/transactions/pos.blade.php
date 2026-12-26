@@ -191,10 +191,10 @@
                             @endif
                             <span class="min-w-0">
                                 <span class="block text-sm font-semibold text-gray-800 leading-tight line-clamp-2">{{ $tx->title() }}</span>
-                                <span class="block md:hidden text-sm font-mono font-semibold text-gray-700">{{ $tx->customer_number ?? '—' }}</span>
+                                <span class="block md:hidden text-sm font-mono font-semibold text-gray-700">{{ $tx->shownNumber() ?? '—' }}</span>
                                 <span class="block text-[11px] text-gray-400 truncate">
                                     {{ local_time($tx->created_at)?->format('h:i A') }} · {{ $tx->reference }}
-                                    @if ($tx->customer_name) · {{ $tx->customer_name }} @endif
+                                    @if ($tx->customer_name && ! $tx->hidesNumber()) · {{ $tx->customer_name }} @endif
                                     @if ($tx->face_score !== null) <i class="bx bx-face text-indigo-500" title="Customer known by face on the tablet ({{ number_format((float) $tx->face_score * 100) }}% sure). Check it is them."></i> @endif
                                     @if ($tx->channel === 'customer') · <span class="text-indigo-500">customer</span> @endif
                                     @if ($tx->phone) · {{ $tx->simLabel() }} @endif
@@ -204,9 +204,9 @@
 
                         {{-- Number --}}
                         <div class="hidden md:block w-36 shrink-0">
-                            <span class="block text-sm font-mono font-semibold text-gray-800 select-all">{{ $tx->customer_number ?? '—' }}</span>
+                            <span class="block text-sm font-mono font-semibold text-gray-800 select-all">{{ $tx->shownNumber() ?? '—' }}</span>
                             <span class="block text-[11px] text-gray-400">{{ $tx->direction === '+' ? 'from' : 'to' }}{{ $tx->account_type ? ' · ' . $tx->account_type : '' }}</span>
-                            @if ($tx->customer_number && strlen(\App\Models\CustomerAccount::digits($tx->customer_number)) >= 4)
+                            @if ($tx->customer_number && ! $tx->hidesNumber() && strlen(\App\Models\CustomerAccount::digits($tx->customer_number)) >= 4)
                                 @canany(['transaction.manage', 'profile.edit'])
                                     @if (! $tx->profile && isset($numberOwners[\App\Models\CustomerAccount::digits($tx->customer_number)]))
                                         <span class="block text-[11px] text-gray-400 truncate max-w-full" title="Already saved under this customer">{{ \Illuminate\Support\Str::limit($numberOwners[\App\Models\CustomerAccount::digits($tx->customer_number)], 14) }}'s number</span>
@@ -273,7 +273,7 @@
                     </div>
 
                     @if ($tx->needsCheck())
-                        <p class="mt-1 text-xs text-red-600 pl-12 sm:pl-[3.25rem]"><i class="bx bx-error"></i> <b>Don't pay yet.</b> {{ $tx->flag_reason }}. Check balance on the wallet (*247#).</p>
+                        <p class="mt-1 text-xs text-red-600 pl-12 sm:pl-[3.25rem]"><i class="bx bx-error"></i> <b>Don't pay yet.</b> {{ $tx->shownText($tx->flag_reason) }}. Check balance on the wallet (*247#).</p>
                     @endif
                     @if ($tx->status_reason && in_array($tx->status, ['pending', 'processing', 'review', 'failed', 'cancelled'], true))
                         <p class="mt-1 text-xs {{ match ($tx->status) { 'pending' => 'text-gray-400', 'processing' => 'text-indigo-500', default => 'text-orange-600' } }} pl-12 sm:pl-[3.25rem]">
@@ -415,13 +415,13 @@
                         @endforelse
                     </div>
                     @if ($drawerData['closed']->count())
-                        <p class="px-4 py-2.5 bg-gray-50 text-sm font-semibold text-gray-500">Done today</p>
+                        <p class="px-4 py-2.5 bg-gray-50 text-sm font-semibold text-gray-500">Done today · {{ $tk($drawerData['closed']->where('status', 'settled')->sum(fn ($c) => (float) $c->amount)) }}</p>
                         <div class="divide-y divide-gray-100">
                             @foreach ($drawerData['closed'] as $co)
                                 <button type="button" wire:key="dco-{{ $co->id }}" wire:click="openDetail({{ $co->id }})" class="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-gray-50">
                                     <span class="min-w-0 flex-1">
-                                        <span class="block text-sm font-semibold {{ $co->status === 'settled' ? 'text-gray-800' : 'text-gray-400 line-through' }}">+{{ $tk($co->amount) }} <span class="font-mono font-normal text-xs text-gray-500">{{ $co->customer_number }}</span></span>
-                                        <span class="block text-[11px] text-gray-400 truncate">{{ $co->wallet?->name }} · {{ local_time($co->created_at)?->format('h:i A') }}{{ $co->profile?->display_name ? ' · ' . $co->profile->display_name : '' }}</span>
+                                        <span class="block text-sm font-semibold {{ $co->status === 'settled' ? 'text-gray-800' : 'text-gray-400 line-through' }}">+{{ $tk($co->amount) }} <span class="font-mono font-normal text-xs text-gray-500">{{ $co->shownNumber() }}</span></span>
+                                        <span class="block text-[11px] text-gray-400 truncate">{{ $co->title() }} · {{ local_time($co->created_at)?->format('h:i A') }}{{ $co->profile?->display_name && ! $co->hidesNumber() ? ' · ' . $co->profile->display_name : '' }}</span>
                                     </span>
                                     <span class="px-2 py-0.5 rounded-full text-xs font-medium {{ \App\Models\Transaction::statusColor($co->status) }}">{{ \App\Models\Transaction::statusLabel($co->status) }}</span>
                                 </button>
@@ -791,9 +791,27 @@
                     <p class="text-sm text-gray-500">{{ $titles[$actType] ?? '' }}</p>
                     <p class="text-base font-semibold text-gray-900 mt-0.5">{{ $act->title() }}</p>
                     <p class="text-2xl font-bold mt-1 {{ $act->direction === '+' ? 'text-emerald-600' : 'text-gray-900' }}">{{ $tk($act->amount) }}</p>
-                    <p class="text-sm font-mono text-gray-600">{{ $act->customer_number }}</p>
+                    <p class="text-sm font-mono text-gray-600">{{ $actType === 'settle' && ! $askNumber ? $act->customer_number : $act->shownNumber() }}</p>
+                    @if ($actType === 'settle') <p class="text-xs text-gray-400">Received {{ local_time($act->created_at)?->format('d M, h:i A') }}</p> @endif
                 </div>
-                <form wire:submit.prevent="confirmAction" class="px-6 pb-5 space-y-3">
+                @if ($askNumber)
+                <form wire:key="act-said-{{ $act->id }}" wire:submit.prevent="checkSaid" class="px-6 pb-5 space-y-3">
+                    <p class="text-sm text-gray-600 text-center">Ask the customer for the number they sent from. The last 3 digits or the full number.</p>
+                    <div>
+                        <input wire:model="actSaid" type="text" inputmode="numeric" autocomplete="off" data-lpignore="true" data-1p-ignore maxlength="16" placeholder="Last 3 digits" autofocus
+                            class="{{ $input }} text-center font-mono text-lg">
+                        @error('actSaid') <p class="text-xs text-red-500 mt-1 text-center">{{ $message }}</p> @enderror
+                    </div>
+                    <div class="grid grid-cols-2 gap-2 pt-1">
+                        <button @click="open = false" type="button" class="px-4 py-2.5 text-sm font-medium text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Close</button>
+                        <button type="submit" wire:loading.attr="disabled" wire:target="checkSaid" class="px-4 py-2.5 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700">Check number</button>
+                    </div>
+                </form>
+                @else
+                <form wire:key="act-form" wire:submit.prevent="confirmAction" class="px-6 pb-5 space-y-3">
+                    @if ($actType === 'settle' && $actMatchedId === $act->id)
+                        <p class="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-sm text-center font-medium text-emerald-700"><i class="bx bx-check"></i> Number matches</p>
+                    @endif
                     @if (in_array($actType, ['send', 'done'], true) && ($actOwn ?? null))
                         <div class="rounded-lg bg-indigo-50 border border-indigo-200 px-3 py-2.5 text-xs text-indigo-800 space-y-0.5">
                             <p class="font-semibold text-sm"><i class="bx bx-transfer-alt"></i> Own transfer</p>
@@ -880,7 +898,7 @@
                     @endif
                     @if (in_array($actType, ['verify', 'fake'], true))
                         <div class="rounded-lg bg-red-50 border border-red-100 p-3 text-xs text-red-700 space-y-1">
-                            <p><i class="bx bx-error"></i> {{ $act->flag_reason }}</p>
+                            <p><i class="bx bx-error"></i> {{ $act->shownText($act->flag_reason) }}</p>
                             @if ($actType === 'verify')
                                 <p class="text-gray-600">Dial <b>*247#</b> (or the wallet app) on that SIM and see the money really came. Only then confirm.</p>
                             @endif
@@ -899,9 +917,10 @@
                     </div>
                     <div class="grid grid-cols-2 gap-2 pt-1">
                         <button @click="open = false" type="button" class="px-4 py-2.5 text-sm font-medium text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Close</button>
-                        <button type="submit" class="px-4 py-2.5 text-sm font-medium text-white rounded-lg {{ in_array($actType, ['cancel', 'fake'], true) ? 'bg-red-600 hover:bg-red-700' : 'bg-indigo-600 hover:bg-indigo-700' }}">Confirm</button>
+                        <button type="submit" class="px-4 py-2.5 text-sm font-medium text-white rounded-lg {{ in_array($actType, ['cancel', 'fake'], true) ? 'bg-red-600 hover:bg-red-700' : 'bg-indigo-600 hover:bg-indigo-700' }}">{{ $actType === 'settle' ? 'Confirm cash out' : 'Confirm' }}</button>
                     </div>
                 </form>
+                @endif
             @endif
         </div>
     </div>
@@ -913,7 +932,7 @@
             @if ($numModal && ($numTx = \App\Models\Transaction::with('product')->find($numId)))
                 <div class="px-6 pt-5 pb-2">
                     <h2 class="text-base font-semibold text-gray-900">Save number to a customer</h2>
-                    <p class="text-sm mt-1"><span class="font-mono font-semibold text-gray-800">{{ $numTx->customer_number }}</span>
+                    <p class="text-sm mt-1"><span class="font-mono font-semibold text-gray-800">{{ $numTx->shownNumber() }}</span>
                         <span class="text-gray-400">· {{ $numTx->product?->name }}</span></p>
                     <p class="text-xs text-gray-500 mt-0.5">Next time it comes up by itself for them (POS and the customer panel). @if (! $numTx->profile_id) This request goes under them too.@endif</p>
                 </div>

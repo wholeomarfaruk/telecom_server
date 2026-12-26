@@ -109,9 +109,9 @@
                                         <span class="ml-1 px-1.5 py-0.5 rounded text-[11px] font-mono bg-gray-100 text-gray-500">{{ $code }}</span>
                                     @endif
                                 </span>
-                                <span class="block text-xs text-gray-400">{{ $tx->channel === 'admin' ? 'POS' : ucfirst($tx->channel) }}{{ $tx->customer_name ? ' · ' . $tx->customer_name : '' }}</span>
+                                <span class="block text-xs text-gray-400">{{ $tx->channel === 'admin' ? 'POS' : ucfirst($tx->channel) }}{{ $tx->customer_name && ! $tx->hidesNumber() ? ' · ' . $tx->customer_name : '' }}</span>
                             </td>
-                            <td class="px-4 py-2.5 font-mono text-gray-700">{{ $tx->customer_number ?? '—' }}</td>
+                            <td class="px-4 py-2.5 font-mono text-gray-700">{{ $tx->shownNumber() ?? '—' }}</td>
                             <td class="px-4 py-2.5 text-right font-semibold whitespace-nowrap {{ $tx->direction === '+' ? 'text-emerald-600' : 'text-gray-900' }}">{{ $tx->direction }}{{ $tk($tx->amount) }}
                                 @if ($tx->commission !== null && (float) $tx->commission != 0)
                                     <span class="block text-xs font-normal {{ $tx->commission > 0 ? 'text-indigo-600' : 'text-red-500' }}" title="{{ $tx->commission > 0 ? 'Commission' : 'Fee' }}">{{ $tx->commission > 0 ? 'comm +' : 'fee ' }}{{ $tk(abs((float) $tx->commission)) }}</span>

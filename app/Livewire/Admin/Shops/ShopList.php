@@ -226,6 +226,7 @@ class ShopList extends Component
                 : collect(),
             'staffShop' => $this->staffModal ? Shop::find($this->staffShopId) : null,
             'fund' => $this->fundView(),
+            'commission' => app(\App\Services\Shops\CommissionBook::class)->earnedSince(\Carbon\Carbon::now(site_timezone())->startOfMonth()->utc()),
             'fundShop' => $this->fundModal ? Shop::find($this->fundShopId) : null,
             'ledgerShop' => $this->ledgerModal ? Shop::find($this->ledgerShopId) : null,
             'ledger' => $this->ledgerModal

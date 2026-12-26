@@ -41,6 +41,8 @@ class Transaction extends Model
     /** Sent to one of our own SIMs: not a sale, no customer pays, the cash drawer doesn't move. */
     public const PAY_TRANSFER = 'transfer';
 
+    public const HIDDEN_NUMBER = '•••••••••••';
+
     public const ACCOUNT_TYPES = ['prepaid' => 'Prepaid', 'postpaid' => 'Postpaid', 'personal' => 'Personal', 'agent' => 'Agent'];
 
     protected $fillable = [
@@ -65,6 +67,7 @@ class Transaction extends Model
         });
 
         static::saved(function (Transaction $tx) {
+            app(\App\Services\Shops\CommissionBook::class)->transactionSaved($tx);   // what the shop earns by it
             if (! $tx->wasRecentlyCreated && ! $tx->wasChanged(['profile_id', 'payment_status', 'status', 'charged', 'amount', 'fee', 'shop_id'])) {
                 return;
             }
@@ -168,6 +171,68 @@ class Transaction extends Model
     public function needsCheck(): bool
     {
         return $this->kind === self::KIND_CASH_OUT && $this->flag_reason !== null && $this->verified_at === null;
+    }
+
+    /** Numbers of a cash out not settled yet are not shown to the other shops: the customer must say it. */
+    public function hidesNumber(?User $user = null): bool
+    {
+        return $this->kind === self::KIND_CASH_OUT && $this->status !== self::SETTLED
+            && strlen($this->numberDigits()) >= 3 && \App\Services\Shops\Shops::numbersHidden($user);
+    }
+
+    /** The customer's number as the signed-in user may see it. */
+    public function shownNumber(): ?string
+    {
+        return $this->hidesNumber() ? self::HIDDEN_NUMBER : $this->customer_number;
+    }
+
+    /** A text about this transaction (SMS, history …) with the number taken out if it is hidden. */
+    public function shownText(?string $text): ?string
+    {
+        if (! filled($text) || ! $this->hidesNumber()) {
+            return $text;
+        }
+
+        return self::withoutNumbers(str_replace([(string) $this->customer_number, $this->numberDigits()], self::HIDDEN_NUMBER, $text));
+    }
+
+    /** Any mobile / wallet number in a text → dots. */
+    public static function withoutNumbers(?string $text): string
+    {
+        return preg_replace('/(?<!\d)(?:\+?88)?01[\dXx*]{3}[- ]?[\dXx*]{6,7}(?!\d)/', self::HIDDEN_NUMBER, (string) $text);
+    }
+
+    /** What the customer said: at least the last 3 digits, or the whole number. */
+    public function numberMatches(string $said): bool
+    {
+        $said = self::localDigits($said);
+        $number = $this->numberDigits();
+
+        return strlen($said) >= 3 && (str_ends_with($number, $said)
+            || (strlen($said) >= 11 && str_starts_with($number, $said)));   // Rocket: 11 digits + a check digit
+    }
+
+    protected function numberDigits(): string
+    {
+        return self::localDigits((string) $this->customer_number);
+    }
+
+    /** "+880 1911-000222" → 01911000222 */
+    protected static function localDigits(string $number): string
+    {
+        return preg_replace('/^(?:00)?880?(?=1\d{9})/', '0', preg_replace('/\D+/', '', $number));
+    }
+
+    /** List search. A hidden number (or its customer) can't be found by typing it. */
+    public function scopeSearchText(Builder $q, string $search): Builder
+    {
+        return $q->where(fn ($s) => $s
+            ->where('reference', 'like', "%{$search}%")
+            ->orWhere('trx_id', 'like', "%{$search}%")
+            ->orWhere(fn ($n) => $n
+                ->where(fn ($w) => $w->where('customer_number', 'like', "%{$search}%")->orWhere('customer_name', 'like', "%{$search}%"))
+                ->when(\App\Services\Shops\Shops::numbersHidden(), fn ($h) => $h
+                    ->where(fn ($w) => $w->where('kind', '!=', self::KIND_CASH_OUT)->orWhere('status', self::SETTLED)))));
     }
 
     public function verifier(): BelongsTo

@@ -42,7 +42,7 @@
                             <p class="mt-0.5 font-mono text-gray-700">TrxID {{ $proof->trx_id }}</p>
                         @endif
                         @if ($proof->text)
-                            <p class="mt-0.5 text-gray-600 truncate" title="{{ $proof->text }}">{{ $proof->text }}</p>
+                            <p class="mt-0.5 text-gray-600 truncate" title="{{ $proofText = \App\Services\Shops\Shops::numbersHidden() ? \App\Models\Transaction::withoutNumbers($proof->text) : $proof->text }}">{{ $proofText }}</p>
                         @endif
                         <div class="mt-1.5 flex flex-wrap gap-1.5">
                             <button type="button" wire:click="$dispatch('open-screenshot', { accountId: {{ $proof->agent_sim_service_id ? (int) $proof->agent_sim_service_id : 'null' }}, proofId: {{ $proof->id }} })"

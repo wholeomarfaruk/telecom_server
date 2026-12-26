@@ -1,6 +1,7 @@
 {{-- Transaction details drawer. Needs $detail, closeDetail(); actions need openAction() ($withActions). --}}
 @php $tk = fn ($v) => '৳' . number_format((float) $v, 2); @endphp
     @if ($detail)
+        @php $hidden = $detail->hidesNumber(); @endphp
         <div class="fixed inset-0 z-50 flex justify-end bg-black/40" wire:click.self="closeDetail">
             <div class="w-full max-w-md h-full bg-white shadow-2xl overflow-y-auto">
                 <div class="flex items-center justify-between px-5 py-4 border-b border-gray-100 sticky top-0 bg-white">
@@ -23,20 +24,20 @@
                         @include('livewire.admin.transactions.partials.guide-box', ['guide' => $detail->guide(), 'class' => 'mt-3'])
                         @if ($detail->flag_reason)
                             <p class="text-xs mt-2 {{ $detail->needsCheck() ? 'text-red-600 font-semibold' : 'text-gray-500' }}">
-                                <i class="bx bx-error"></i> {{ $detail->flag_reason }}
+                                <i class="bx bx-error"></i> {{ $detail->shownText($detail->flag_reason) }}
                                 @if ($detail->verified_at) · checked genuine by {{ $detail->verifier?->name }}, {{ local_time($detail->verified_at)?->format('d M, h:i A') }} @endif
                             </p>
                         @endif
                     </div>
                     <dl class="grid grid-cols-3 gap-y-2 text-sm">
                         @foreach ([
-                            [$detail->direction === '+' ? 'From' : 'To', $detail->customer_number],
+                            [$detail->direction === '+' ? 'From' : 'To', $detail->shownNumber()],
                             [$detail->product?->contactLabel() ?? 'Contact', $detail->contact_number],
                             ['Type', $detail->action ? $detail->action->code . ' · ' . $detail->action->name : ($detail->kind === 'cash_out_received' && $detail->smsRule ? $detail->smsRule->code . ' · ' . $detail->smsRule->name : null)],
                             ['SMS rule', $detail->kind !== 'cash_out_received' && $detail->smsRule ? $detail->smsRule->code : null],
                             ['Operator', $detail->operator ? strtoupper($detail->operator) : null],
                             ['Account type', $detail->account_type],
-                            ['Customer', ($detail->profile ? $detail->profile->display_name . ($detail->profile->phone ? ' · ' . $detail->profile->phone : '') : $detail->customer_name) ? ($detail->profile ? $detail->profile->display_name . ($detail->profile->phone ? ' · ' . $detail->profile->phone : '') : $detail->customer_name) . ($detail->face_score !== null ? ' · known by face (' . number_format((float) $detail->face_score * 100) . '%)' : '') : null],
+                            ['Customer', ! $hidden && ($detail->profile ? $detail->profile->display_name . ($detail->profile->phone ? ' · ' . $detail->profile->phone : '') : $detail->customer_name) ? ($detail->profile ? $detail->profile->display_name . ($detail->profile->phone ? ' · ' . $detail->profile->phone : '') : $detail->customer_name) . ($detail->face_score !== null ? ' · known by face (' . number_format((float) $detail->face_score * 100) . '%)' : '') : null],
                             ['TrxID', $detail->trx_id],
                             ['Our number', $detail->account_number],
                             ['Phone', $detail->simLabel(' · ')],
@@ -47,9 +48,10 @@
                             ['Fee (wallet took)', $detail->fee !== null ? ((float) $detail->fee == 0 ? 'Free' : '−' . $tk($detail->fee)) . ($detail->fee_manual ? ' · set by hand' : '') : null],
                             ['Commission', $detail->commission !== null ? ($detail->commission < 0 ? 'Fee ' . $tk(abs((float) $detail->commission)) : $tk($detail->commission)) : ($detail->balance_after !== null ? 'Unknown (balance moved by something else)' : null)],
                             ['Profit', $detail->profit() !== null ? $tk($detail->profit()) : null],
+                            ['Shop commission', ($shopCommission = (float) \App\Models\CommissionEntry::where('transaction_id', $detail->id)->where('type', 'earn')->sum('amount')) ? $tk($shopCommission) : null],
                             ['Created by', ($detail->creator?->name ?? $detail->channel) . ($detail->manual ? ' · by hand (no SMS / app)' : '')],
                             ['Sent by', $detail->sender?->name],
-                            ['Note', $detail->note],
+                            ['Note', $detail->shownText($detail->note)],
                             ['Wallet reference', $detail->send_reference],
                         ] as [$label, $value])
                             @if ($value !== null && $value !== '')
@@ -61,13 +63,13 @@
                     @if ($detail->response)
                         <div><p class="text-xs font-semibold text-gray-500 mb-1">Phone (USSD) answer</p><p class="text-sm text-gray-700 bg-gray-50 rounded-lg p-3 whitespace-pre-line">{{ $detail->response }}</p></div>
                     @endif
-                    @if ($detail->proof_path)
+                    @if ($detail->proof_path && ! $hidden)
                         <a href="{{ \Illuminate\Support\Facades\Storage::disk('public')->url($detail->proof_path) }}" target="_blank" rel="noopener" class="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">
                             <i class="bx bx-image text-indigo-500"></i> Wallet app screenshot <i class="bx bx-link-external ml-auto text-gray-400"></i>
                         </a>
                     @endif
                     @if ($detail->sms_body)
-                        <div><p class="text-xs font-semibold text-gray-500 mb-1">SMS</p><p class="text-sm text-gray-700 bg-emerald-50/60 rounded-lg p-3 whitespace-pre-line">{{ $detail->sms_body }}</p></div>
+                        <div><p class="text-xs font-semibold text-gray-500 mb-1">SMS</p><p class="text-sm text-gray-700 bg-emerald-50/60 rounded-lg p-3 whitespace-pre-line">{{ $detail->shownText($detail->sms_body) }}</p></div>
                     @endif
                     <div>
                         <p class="text-xs font-semibold text-gray-500 mb-2">History <span class="font-normal text-gray-400">· everything that happened, oldest first</span></p>
@@ -86,7 +88,7 @@
                                 @endphp
                                 <li class="ml-4">
                                     <span class="absolute -left-1.5 mt-1.5 w-3 h-3 rounded-full border-2 border-white {{ str_contains(\App\Models\Transaction::statusColor($event->to_status), 'emerald') ? 'bg-emerald-500' : (str_contains(\App\Models\Transaction::statusColor($event->to_status), 'red') ? 'bg-red-500' : 'bg-indigo-400') }}"></span>
-                                    <p class="text-sm text-gray-800"><b>{{ \App\Models\Transaction::statusLabel($event->to_status) }}</b> · {{ $event->note }}</p>
+                                    <p class="text-sm text-gray-800"><b>{{ \App\Models\Transaction::statusLabel($event->to_status) }}</b> · {{ $detail->shownText($event->note) }}</p>
                                     <p class="text-xs text-gray-400">{{ local_time($event->created_at)?->format('d M, h:i:s A') }}{{ $event->user ? ' · ' . $event->user->name : '' }}{{ ! empty($d['phone']) ? ' · ' . $d['phone'] . ' SIM ' . ($d['slot'] ?? '?') : '' }}</p>
                                     @if (! empty($d['bn']['what']))
                                         <p class="mt-1 text-xs text-gray-700 leading-snug" lang="bn"><b>{{ $d['bn']['what'] }}</b> {{ $d['bn']['todo'] ?? '' }}</p>
@@ -94,14 +96,14 @@
                                     @foreach ($said as $label => $text)
                                         <details class="mt-1 group">
                                             <summary class="text-xs text-indigo-600 cursor-pointer select-none">{{ $label }}</summary>
-                                            <p class="mt-1 text-xs text-gray-700 bg-gray-50 rounded p-2 whitespace-pre-line break-words">{{ $text }}</p>
+                                            <p class="mt-1 text-xs text-gray-700 bg-gray-50 rounded p-2 whitespace-pre-line break-words">{{ $detail->shownText($text) }}</p>
                                         </details>
                                     @endforeach
                                 </li>
                             @endforeach
                         </ol>
                     </div>
-                    @if (($withActions ?? false) && $detail->customer_number && strlen(\App\Models\CustomerAccount::digits($detail->customer_number)) >= 4)
+                    @if (($withActions ?? false) && ! $hidden && $detail->customer_number && strlen(\App\Models\CustomerAccount::digits($detail->customer_number)) >= 4)
                         @canany(['transaction.manage', 'profile.edit'])
                             @if ($detail->profile && ! ($detailSaved ?? true))
                                 <button type="button" wire:click="saveNumberToCustomer({{ $detail->id }})" class="w-full flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100">
@@ -116,7 +118,7 @@
                             @endif
                         @endcanany
                     @endif
-                    @if ($detail->profile)
+                    @if ($detail->profile && ! $hidden)
                         <a href="{{ route('admin.customers.show', $detail->profile) }}" wire:navigate class="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">
                             <i class="bx bx-book text-indigo-500"></i> {{ $detail->profile->display_name }}'s khata & numbers <i class="bx bx-chevron-right ml-auto text-gray-400"></i>
                         </a>

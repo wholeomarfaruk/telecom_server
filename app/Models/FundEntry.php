@@ -19,6 +19,7 @@ class FundEntry extends Model
         'take_back' => 'Taken back',
         'move_in' => 'From other shop',
         'move_out' => 'To other shop',
+        'commission' => 'Commission',
     ];
 
     /** Written by the system from transactions. */

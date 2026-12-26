@@ -92,6 +92,7 @@ Route::prefix('customers')->name('customers.')->group(function () {
 
 // Shops / branches (owner) and each shop's cash drawer
 Route::get('/shops', App\Livewire\Admin\Shops\ShopList::class)->name('shops.index');
+Route::get('/shops/commission', App\Livewire\Admin\Shops\Commissions::class)->name('shops.commission');
 Route::get('/cash', App\Livewire\Admin\Shops\CashDrawer::class)->name('cash.index');
 
 // Transactions: live POS (requests, cash outs, dues) and history

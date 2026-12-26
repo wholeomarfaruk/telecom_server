@@ -156,6 +156,18 @@ class Shops
         }
     }
 
+    /**
+     * The other shops don't see whose number a cash out came from until the
+     * customer tells them (Transaction::hidesNumber). The owner and the
+     * admin's own shop see it.
+     */
+    public static function numbersHidden(?User $user = null): bool
+    {
+        $user ??= auth()->user();
+
+        return $user !== null && ! static::seesAll($user) && ! FundBook::isOwnShop(static::current());
+    }
+
     /** Lists: only the shop being looked at (nothing when all). */
     public static function scope(Builder $q, string $column = 'shop_id'): Builder
     {

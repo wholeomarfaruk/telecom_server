@@ -14,6 +14,7 @@ use App\Services\Transactions\TodayStats;
 use App\Services\Transactions\TransactionService;
 use Illuminate\Support\Facades\Hash;
 use Livewire\Attributes\Url;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 
 /**
@@ -77,6 +78,9 @@ class Pos extends Component
     public string $actNote = '';
     public string $actPin = '';
     public string $actCharged = '';       // send / done: what the customer pays · settle: cash given
+    public string $actSaid = '';          // settle: the number the customer said (last 3 digits or more)
+    #[Locked]
+    public ?int $actMatchedId = null;     // settle: the cash out whose number was said right
     public string $actAccountId = '';     // done by hand: which of our accounts did it
     public string $actRunOn = '';         // send / send again: which SIM runs it ('' = Auto)
     public string $actTrx = '';           // done by hand: TrxID from the wallet app
@@ -495,7 +499,7 @@ class Pos extends Component
         abort_unless(in_array($type, ['send', 'settle', 'paid', 'cancel', 'resolve', 'retry', 'verify', 'fake', 'done', 'fee'], true), 404);
 
         $this->resetValidation();
-        $this->reset(['actPin', 'actNote']);
+        $this->reset(['actPin', 'actNote', 'actSaid', 'actMatchedId']);
         $this->actId = Transaction::visible()->findOrFail($id)->id;
         $this->actType = $type;
         $this->actPayment = 'paid';
@@ -524,14 +528,37 @@ class Pos extends Component
         }
 
         // The customer: already on it, else the one whose number this is (their own, mother's, meter …).
-        if (in_array($type, ['send', 'done', 'settle'], true) && $this->actPayment !== Transaction::PAY_TRANSFER) {
-            $this->actProfileId = $tx->profile_id
-                ?? app(\App\Services\Customers\CustomerBook::class)->match($tx->customer_number, $tx->product, $tx->service_id)?->id
-                ?? $this->customerByNumber($tx->customer_number)?->id;
-            $this->newCustomerPhone = (string) $tx->customer_number;
+        if (in_array($type, ['send', 'done', 'settle'], true) && $this->actPayment !== Transaction::PAY_TRANSFER && ! $tx->hidesNumber()) {
+            $this->fillActCustomer($tx);
         }
 
         $this->actModal = true;
+    }
+
+    protected function fillActCustomer(Transaction $tx): void
+    {
+        $this->actProfileId = $tx->profile_id
+            ?? app(\App\Services\Customers\CustomerBook::class)->match($tx->customer_number, $tx->product, $tx->service_id)?->id
+            ?? $this->customerByNumber($tx->customer_number)?->id;
+        $this->newCustomerPhone = (string) $tx->customer_number;
+    }
+
+    /** Settle, number hidden: what the customer said matches → the confirm button comes. */
+    public function checkSaid(TransactionService $transactions): void
+    {
+        $this->manage();
+        $this->resetValidation();
+        $tx = Transaction::with('product')->visible()->findOrFail($this->actId);
+        try {
+            $transactions->checkSaidNumber($tx, auth()->user(), $this->actSaid);
+        } catch (TransactionException $e) {
+            $this->actMatchedId = null;
+            $this->addError('actSaid', $e->getMessage());
+
+            return;
+        }
+        $this->actMatchedId = $tx->id;
+        $this->fillActCustomer($tx);
     }
 
     // ── Customers (Master profiles of type "Customer") ──────────────────
@@ -614,7 +641,7 @@ class Pos extends Component
             $tx = match ($this->actType) {
                 'send' => $transactions->send($tx, $user, $this->actPin, $this->actPayment, $this->chargedValue($this->actCharged, 'actPin'), $this->chargedValue($this->actFee, 'actPin'), $this->actProfileId ?? 0, $this->actReference, $this->actRunOn),
                 'fee' => $transactions->setFee($tx, (float) ($this->chargedValue($this->actFee, 'actPin') ?? throw new TransactionException('Enter the fee (0 if free).')), $user, $this->actPin, $this->actNote),
-                'settle' => $transactions->settle($tx, $user, $this->actPin, $this->actProfileId ?? 0, $this->chargedValue($this->actCharged, 'actPin')),
+                'settle' => $transactions->settle($tx, $user, $this->actPin, $this->actProfileId ?? 0, $this->chargedValue($this->actCharged, 'actPin'), $this->actSaid),
                 'done' => $transactions->markDoneByHand($tx, $user, $this->actPin, $this->actPayment, $this->chargedValue($this->actCharged, 'actPin'),
                     $this->actAccountId !== '' ? (int) $this->actAccountId : null, $this->actTrx, $this->chargedValue($this->actFee, 'actPin'), $this->actProfileId ?? 0),
                 'paid' => $transactions->markPaid($tx, $user, $this->actPin),
@@ -630,7 +657,7 @@ class Pos extends Component
             return;
         }
 
-        $this->reset(['actModal', 'actPin', 'actNote', 'actProfileId', 'customerSearch', 'customerAdding']);
+        $this->reset(['actModal', 'actPin', 'actNote', 'actSaid', 'actMatchedId', 'actProfileId', 'customerSearch', 'customerAdding']);
         $this->dispatch('toast', ['type' => 'success', 'message' => "{$tx->reference} · " . Transaction::statusLabel($tx->status)]);
     }
 
@@ -892,7 +919,7 @@ class Pos extends Component
         abort_unless(auth()->user()->canAny(['transaction.manage', 'profile.edit']), 403);
         $tx = Transaction::with(['profile', 'product'])->visible()->findOrFail($id);
         $digits = CustomerAccount::digits($tx->customer_number);
-        if (! $tx->profile || strlen($digits) < 4) {
+        if (! $tx->profile || strlen($digits) < 4 || $tx->hidesNumber()) {
             $this->dispatch('toast', ['type' => 'warning', 'message' => 'Pick the customer first (Edit).']);
 
             return;
@@ -907,7 +934,7 @@ class Pos extends Component
     {
         abort_unless(auth()->user()->canAny(['transaction.manage', 'profile.edit']), 403);
         $tx = Transaction::with('profile')->visible()->findOrFail($id);
-        if (strlen(CustomerAccount::digits($tx->customer_number)) < 4) {
+        if (strlen(CustomerAccount::digits($tx->customer_number)) < 4 || $tx->hidesNumber()) {
             return;
         }
         $this->resetValidation();
@@ -943,7 +970,7 @@ class Pos extends Component
         $tx = Transaction::with(['profile', 'product'])->visible()->findOrFail($this->numId);
         $profile = $this->customers()->find($this->actProfileId);
         $digits = CustomerAccount::digits($tx->customer_number);
-        if (! $profile || strlen($digits) < 4) {
+        if (! $profile || strlen($digits) < 4 || $tx->hidesNumber()) {
             $this->addError('actProfileId', 'That customer is not found.');
 
             return;
@@ -965,7 +992,7 @@ class Pos extends Component
     /** Requests with nobody on them whose number is already saved under a customer: number => their name. */
     protected function numberOwners($rows): array
     {
-        $numbers = collect($rows)->whereNull('profile_id')->pluck('customer_number')->filter()
+        $numbers = collect($rows)->whereNull('profile_id')->reject(fn ($t) => $t->hidesNumber())->pluck('customer_number')->filter()
             ->map(fn ($n) => CustomerAccount::digits($n))->filter(fn ($n) => strlen($n) >= 4)->unique();
 
         return $numbers->isEmpty() ? [] : CustomerAccount::with('profile:id,display_name')->whereIn('number', $numbers)
@@ -1108,11 +1135,7 @@ class Pos extends Component
         $search = trim($this->search);
         $rows = $this->tabQuery($this->tab)
             ->with(['product', 'wallet', 'phone:id,nickname', 'creator:id,name', 'profile:id,display_name'])
-            ->when($search !== '', fn ($q) => $q->where(fn ($s) => $s
-                ->where('customer_number', 'like', "%{$search}%")
-                ->orWhere('reference', 'like', "%{$search}%")
-                ->orWhere('trx_id', 'like', "%{$search}%")
-                ->orWhere('customer_name', 'like', "%{$search}%")))
+            ->when($search !== '', fn ($q) => $q->searchText($search))
             ->orderBy($this->tab === 'done' ? 'updated_at' : 'id', $this->tab === 'new' || $this->tab === 'active' ? 'asc' : 'desc')
             ->limit(100)
             ->get();
@@ -1151,6 +1174,8 @@ class Pos extends Component
             'balAccount' => $this->balModal && $this->balAccountId ? AgentSimService::with(['service', 'sim.agentDevice'])->find($this->balAccountId) : null,
             'hasPin' => app(ActionPin::class)->isSet(auth()->user()),
             'act' => ($act = $this->actId ? Transaction::with(['product', 'wallet', 'action.product'])->visible()->find($this->actId) : null),
+            // Settle in another shop: first the customer says the number.
+            'askNumber' => $act && $this->actType === 'settle' && $act->hidesNumber() && $this->actMatchedId !== $act->id,
             'actOwn' => $this->actModal && $act && in_array($this->actType, ['send', 'done'], true)
                 ? AgentSimService::ownByNumber($act->service_id, $act->customer_number)?->loadMissing('sim.agentDevice') : null,
             'actSims' => $this->actModal && $act?->action && in_array($this->actType, ['send', 'retry'], true)

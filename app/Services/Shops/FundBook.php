@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\DB;
  *   a request is sent (cash in, send money, recharge, bill …)  − amount + fee
  *     failed / cancelled: back; sent again: taken again (never twice)
  *   a cash out is settled at the shop                          + amount
+ *   commission the shop earns (CommissionBook)           + commission
  *   own transfer (our SIM to our SIM)                          nothing
  *   the admin: add, take back, move to another shop
  *
@@ -107,7 +108,7 @@ class FundBook
             if (! $shop) {
                 return $do();
             }
-            $held = -round((float) FundEntry::where('shop_id', $shop->id)->where('transaction_id', $tx->id)->sum('amount'), 2);
+            $held = -round((float) FundEntry::where('shop_id', $shop->id)->where('transaction_id', $tx->id)->whereIn('type', FundEntry::AUTO)->sum('amount'), 2);
             $free = round($this->available($shop) + max(0, $held), 2);
             if ($free + 0.001 < $need) {
                 $has = '৳' . number_format(max(0, $free), 2);

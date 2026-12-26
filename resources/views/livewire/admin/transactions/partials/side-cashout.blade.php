@@ -9,9 +9,10 @@
         @endif
         <span class="min-w-0">
             <span class="block text-base font-bold text-emerald-600 leading-tight">+{{ $tk($co->amount) }}</span>
-            <span class="block text-xs font-mono text-gray-700 truncate">{{ $co->customer_number ?? '—' }}</span>
+            <span class="block text-xs font-mono text-gray-700 truncate">{{ $co->shownNumber() ?? '—' }}</span>
+            <span class="block text-[11px] text-gray-500">{{ local_time($co->created_at)?->format($co->created_at->gte(local_today()) ? 'h:i A' : 'd M, h:i A') }}</span>
             <span class="block text-[11px] text-gray-400 truncate">
-                {{ $co->wallet?->name }} · {{ local_time($co->created_at)?->format('h:i A') }}
+                {{ $co->title() }}
                 @if ($co->commission !== null) · <span class="text-emerald-600">+{{ number_format((float) $co->commission, 2) }}</span> @endif
             </span>
         </span>
@@ -28,6 +29,6 @@
     @endcan
 </div>
 @if ($co->needsCheck())
-    <p class="px-4 pb-2.5 -mt-1 text-[11px] leading-snug text-red-600"><i class="bx bx-error"></i> <b>Don't pay yet.</b> {{ $co->flag_reason }}. Check balance on the wallet (*247#).</p>
+    <p class="px-4 pb-2.5 -mt-1 text-[11px] leading-snug text-red-600"><i class="bx bx-error"></i> <b>Don't pay yet.</b> {{ $co->shownText($co->flag_reason) }}. Check balance on the wallet (*247#).</p>
 @endif
 </div>

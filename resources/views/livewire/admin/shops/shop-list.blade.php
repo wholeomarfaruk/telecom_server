@@ -68,6 +68,10 @@
                         <dt class="text-xs text-gray-400">Cash in drawer <button type="button" wire:click="openCash({{ $s->id }})" class="ml-1 font-medium text-gray-500 hover:text-gray-800 hover:underline">History</button></dt>
                         <dd class="font-semibold text-gray-900">{{ $tk($t['cash'] ?? 0) }}</dd>
                     </div>
+                    <div class="col-span-3">
+                        <dt class="text-xs text-gray-400">Commission this month <a href="{{ route('admin.shops.commission') }}" wire:navigate class="ml-1 font-medium text-gray-500 hover:text-gray-800 hover:underline">Open</a></dt>
+                        <dd class="font-semibold text-gray-900">{{ $tk($commission[$s->id] ?? 0) }}</dd>
+                    </div>
                 </dl>
                 @can('shop.manage')
                     <div class="mt-2 flex flex-wrap gap-1.5">
